@@ -7,8 +7,6 @@ no discount math is done in this module.
 """
 
 from dataclasses import dataclass
-from datetime import date
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +14,7 @@ import arabic_reshaper
 from bidi.algorithm import get_display
 from PIL import Image, ImageDraw, ImageFont
 
+from src.formatting import format_date, format_price  # noqa: F401  (re-exported)
 from src.loader import CampaignItem
 
 # Layout is defined as fractions of a 1080 x 1080 reference canvas so it
@@ -73,15 +72,6 @@ def layout(width: int, height: int) -> Layout:
 def shape_arabic(text: str) -> str:
     """Join Arabic letters and order the text right-to-left for drawing."""
     return get_display(arabic_reshaper.reshape(text))
-
-
-def format_price(amount: Decimal) -> str:
-    return f"{amount:.2f}"
-
-
-def format_date(value: date) -> str:
-    """DD/MM/YYYY, the usual format in Saudi Arabia."""
-    return f"{value.day:02d}/{value.month:02d}/{value.year}"
 
 
 def resolve_font(value: str, fonts_dir: Path) -> Path:
