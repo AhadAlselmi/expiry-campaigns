@@ -32,12 +32,21 @@ image:
   currency_label: ر.س
 
 copy_generator:
-  model: claude-opus-5-5
-  effort: medium                         # low | medium | high | xhigh | max
-  max_tokens: 16000                      # ceiling incl. thinking; the copy itself is short
+  provider: gemini                       # gemini | claude
   max_body_words: 40
-  # The SDK reads ANTHROPIC_API_KEY from the environment (loaded from .env
-  # if present) or an `ant auth login` profile. Never put the key here.
+
+  # Keys are never written here. They come from the environment (.env is
+  # loaded if present): GEMINI_API_KEY for Gemini (note: GOOGLE_API_KEY, if
+  # also set, takes priority), ANTHROPIC_API_KEY or `ant auth login` for Claude.
+  gemini:
+    model: gemini-4-hydrogen             # free tier: prompts may be used by Google to improve its products
+    thinking_level: low                  # minimal | low | medium | high
+    max_output_tokens: 8192
+  claude:
+    model: claude-opus-5-5
+    effort: medium                       # low | medium | high | xhigh | max
+    max_tokens: 16000                    # ceiling incl. thinking; the copy itself is short
+
   # Phrases the copy must never contain (false or unverifiable claims).
   # Generated copy that contains one is flagged in the review queue.
   forbidden_phrases:

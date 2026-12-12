@@ -8,12 +8,15 @@ from unittest.mock import MagicMock
 import anthropic
 import httpx2
 import pytest
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 from src import rules
 from src.copy_generator import (
+    CLAUDE_FALLBACK_BETA,
     COPY_SCHEMA,
-    FALLBACK_BETA,
     CopyGenerationError,
+    CredentialsError,
     build_facts,
     check_copy,
     generate_all,
@@ -22,13 +25,15 @@ from src.copy_generator import (
 )
 from src.loader import CampaignItem
 
-CFG = {
-    "model": "claude-opus-5-5",
-    "effort": "medium",
-    "max_tokens": 16000,
+BASE = {
     "max_body_words": 40,
     "forbidden_phrases": ["أفضل سعر في المملكة", "الأرخص"],
+    "claude": {"model": "claude-opus-5-5", "effort": "medium", "max_tokens": 16000},
+    "gemini": {"model": "gemini-4-hydrogen", "thinking_level": "low", "max_output_tokens": 8192},
 }
+CLAUDE_CFG = {**BASE, "provider": "claude"}
+GEMINI_CFG = {**BASE, "provider": "gemini"}
+CFG = CLAUDE_CFG  # for provider-independent checks
 
 
 def make_item(sku="SKU-1", name="جبنة شيدر", price="18.00", cost="15.00", percent=40, days=1):
@@ -45,8 +50,13 @@ def make_item(sku="SKU-1", name="جبنة شيدر", price="18.00", cost="15.00"
     )
 
 
-def fake_response(payload=None, *, text=None, stop_reason="end_turn", model="claude-opus-5-5",
-                  content=None, stop_details=None):
+CLEAN = {"headline": "جبنة شيدر بسعر مخفض", "body": "اشترِ الآن بخصم 16% بسعر 15.00 ريال، صالحة حتى 13/12/2026."}
+
+
+# --- Claude fakes ------------------------------------------------------------
+
+def claude_response(payload=None, *, text=None, stop_reason="end_turn", model="claude-opus-5-5",
+                    content=None, stop_details=None):
     if text is None and payload is not None:
         text = json.dumps(payload, ensure_ascii=False)
     if content is None:
@@ -54,20 +64,54 @@ def fake_response(payload=None, *, text=None, stop_reason="end_turn", model="cla
     return SimpleNamespace(stop_reason=stop_reason, stop_details=stop_details, model=model, content=content)
 
 
-def fake_client(*responses):
+def claude_client(*responses):
     client = MagicMock()
     client.beta.messages.create.side_effect = list(responses)
     return client
 
 
-CLEAN = {"headline": "جبنة شيدر بسعر مخفض", "body": "اشترِ الآن بخصم 16% بسعر 15.00 ريال، صالحة حتى 13/12/2026."}
+# --- Gemini fakes ------------------------------------------------------------
+
+def gemini_response(payload=None, *, text=None, finish="STOP", model_version="gemini-4-hydrogen",
+                    parts=None, block_reason=None, candidates=True):
+    if text is None and payload is not None:
+        text = json.dumps(payload, ensure_ascii=False)
+    if parts is None:
+        parts = [SimpleNamespace(text=text, thought=None)]
+    cands = [
+        SimpleNamespace(
+            finish_reason=genai_types.FinishReason[finish],
+            content=SimpleNamespace(parts=parts),
+        )
+    ] if candidates else []
+    feedback = SimpleNamespace(block_reason=block_reason) if block_reason else None
+    return SimpleNamespace(candidates=cands, prompt_feedback=feedback, model_version=model_version)
 
 
-# --- safety: no real client in tests ----------------------------------------------
+def gemini_client(*responses):
+    client = MagicMock()
+    client.models.generate_content.side_effect = list(responses)
+    return client
 
-def test_real_client_cannot_be_created_in_tests():
+
+def gemini_error(cls, code, status, message, reason=None):
+    error = {"code": code, "message": message, "status": status}
+    if reason:
+        error["details"] = [{"reason": reason}]
+    return cls(code, {"error": error})
+
+
+# --- safety: no real clients in tests ---------------------------------------
+
+@pytest.mark.parametrize("cfg", [CLAUDE_CFG, GEMINI_CFG])
+def test_real_clients_cannot_be_created_in_tests(cfg):
     with pytest.raises(RuntimeError, match="must not"):
-        make_client()
+        make_client(cfg)
+
+
+def test_unknown_provider_is_rejected():
+    with pytest.raises(ValueError, match="provider"):
+        make_client({**BASE, "provider": "other"})
 
 
 # --- facts sent to the model -----------------------------------------------
@@ -86,15 +130,15 @@ def test_facts_without_discount_say_so():
     assert "%" not in facts
 
 
-# --- request shape -----------------------------------------------------------
+# --- Claude provider ---------------------------------------------------------
 
-def test_request_uses_settings_schema_and_fallbacks():
-    client = fake_client(fake_response(CLEAN))
-    generate_copy(make_item(), CFG, client)
+def test_claude_request_uses_settings_schema_and_fallbacks():
+    client = claude_client(claude_response(CLEAN))
+    generate_copy(make_item(), CLAUDE_CFG, client)
     kwargs = client.beta.messages.create.call_args.kwargs
     assert kwargs["model"] == "claude-opus-5-5"
     assert kwargs["max_tokens"] == 16000
-    assert kwargs["betas"] == [FALLBACK_BETA]
+    assert kwargs["betas"] == [CLAUDE_FALLBACK_BETA]
     assert kwargs["fallbacks"] == "default"
     assert kwargs["output_config"] == {
         "effort": "medium",
@@ -105,42 +149,106 @@ def test_request_uses_settings_schema_and_fallbacks():
     assert "thinking" not in kwargs and "temperature" not in kwargs
 
 
-# --- response handling -------------------------------------------------------
-
-def test_clean_copy_has_no_issues():
-    result = generate_copy(make_item(), CFG, fake_client(fake_response(CLEAN)))
-    assert result.headline == CLEAN["headline"]
-    assert result.body == CLEAN["body"]
+def test_claude_clean_copy_has_no_issues():
+    result = generate_copy(make_item(), CLAUDE_CFG, claude_client(claude_response(CLEAN)))
+    assert (result.headline, result.body) == (CLEAN["headline"], CLEAN["body"])
     assert result.issues == []
     assert result.model == "claude-opus-5-5"
 
 
-def test_fallback_model_is_recorded():
-    result = generate_copy(make_item(), CFG, fake_client(fake_response(CLEAN, model="claude-opus-4-8")))
-    assert result.model == "claude-opus-4-8"
+def test_claude_fallback_model_is_recorded():
+    client = claude_client(claude_response(CLEAN, model="claude-opus-4-8"))
+    assert generate_copy(make_item(), CLAUDE_CFG, client).model == "claude-opus-4-8"
 
 
-def test_refusal_raises():
-    resp = fake_response(content=[], stop_reason="refusal", stop_details=SimpleNamespace(category="cyber"))
+def test_claude_refusal_raises():
+    resp = claude_response(content=[], stop_reason="refusal", stop_details=SimpleNamespace(category="cyber"))
     with pytest.raises(CopyGenerationError, match="refused"):
-        generate_copy(make_item(), CFG, fake_client(resp))
+        generate_copy(make_item(), CLAUDE_CFG, claude_client(resp))
 
 
-def test_max_tokens_raises():
+def test_claude_max_tokens_raises():
     with pytest.raises(CopyGenerationError, match="cut off"):
-        generate_copy(make_item(), CFG, fake_client(fake_response(CLEAN, stop_reason="max_tokens")))
+        generate_copy(make_item(), CLAUDE_CFG, claude_client(claude_response(CLEAN, stop_reason="max_tokens")))
 
 
-@pytest.mark.parametrize("text", ["not json", '{"headline": "x"}', "[1, 2]"])
-def test_bad_json_raises(text):
-    with pytest.raises(CopyGenerationError, match="JSON"):
-        generate_copy(make_item(), CFG, fake_client(fake_response(text=text)))
-
-
-def test_no_text_block_raises():
-    resp = fake_response(content=[SimpleNamespace(type="thinking", thinking="")])
+def test_claude_no_text_block_raises():
+    resp = claude_response(content=[SimpleNamespace(type="thinking", thinking="")])
     with pytest.raises(CopyGenerationError, match="no text"):
-        generate_copy(make_item(), CFG, fake_client(resp))
+        generate_copy(make_item(), CLAUDE_CFG, claude_client(resp))
+
+
+# --- Gemini provider ---------------------------------------------------------
+
+def test_gemini_request_uses_settings_and_schema():
+    client = gemini_client(gemini_response(CLEAN))
+    generate_copy(make_item(), GEMINI_CFG, client)
+    kwargs = client.models.generate_content.call_args.kwargs
+    config = kwargs["config"]
+    assert kwargs["model"] == "gemini-4-hydrogen"
+    assert "Discount: 16%" in kwargs["contents"]
+    assert "40 words" in config.system_instruction
+    assert config.response_mime_type == "application/json"
+    assert config.response_json_schema == COPY_SCHEMA
+    assert config.max_output_tokens == 8192
+    assert config.thinking_config.thinking_level == genai_types.ThinkingLevel.LOW
+    assert config.temperature is None
+
+
+def test_gemini_clean_copy_has_no_issues():
+    result = generate_copy(make_item(), GEMINI_CFG, gemini_client(gemini_response(CLEAN)))
+    assert (result.headline, result.body) == (CLEAN["headline"], CLEAN["body"])
+    assert result.issues == []
+    assert result.model == "gemini-4-hydrogen"
+
+
+def test_gemini_thought_parts_are_ignored():
+    parts = [
+        SimpleNamespace(text="thinking about it...", thought=True),
+        SimpleNamespace(text=json.dumps(CLEAN, ensure_ascii=False), thought=None),
+    ]
+    result = generate_copy(make_item(), GEMINI_CFG, gemini_client(gemini_response(parts=parts)))
+    assert result.headline == CLEAN["headline"]
+
+
+@pytest.mark.parametrize("finish", ["SAFETY", "PROHIBITED_CONTENT", "RECITATION", "OTHER"])
+def test_gemini_safety_or_early_stop_raises(finish):
+    with pytest.raises(CopyGenerationError, match=finish):
+        generate_copy(make_item(), GEMINI_CFG, gemini_client(gemini_response(CLEAN, finish=finish)))
+
+
+def test_gemini_max_tokens_raises():
+    with pytest.raises(CopyGenerationError, match="cut off"):
+        generate_copy(make_item(), GEMINI_CFG, gemini_client(gemini_response(CLEAN, finish="MAX_TOKENS")))
+
+
+def test_gemini_blocked_prompt_raises():
+    resp = gemini_response(candidates=False, block_reason=genai_types.BlockedReason.SAFETY)
+    with pytest.raises(CopyGenerationError, match="prompt blocked: SAFETY"):
+        generate_copy(make_item(), GEMINI_CFG, gemini_client(resp))
+
+
+def test_gemini_no_candidates_raises():
+    with pytest.raises(CopyGenerationError, match="no candidates"):
+        generate_copy(make_item(), GEMINI_CFG, gemini_client(gemini_response(candidates=False)))
+
+
+def test_gemini_empty_text_raises():
+    resp = gemini_response(parts=[SimpleNamespace(text="hidden", thought=True)])
+    with pytest.raises(CopyGenerationError, match="no text"):
+        generate_copy(make_item(), GEMINI_CFG, gemini_client(resp))
+
+
+# --- shared JSON handling ------------------------------------------------------
+
+@pytest.mark.parametrize("cfg, client_for", [
+    (CLAUDE_CFG, lambda t: claude_client(claude_response(text=t))),
+    (GEMINI_CFG, lambda t: gemini_client(gemini_response(text=t))),
+])
+@pytest.mark.parametrize("text", ["not json", '{"headline": "x"}', "[1, 2]"])
+def test_bad_json_raises(cfg, client_for, text):
+    with pytest.raises(CopyGenerationError, match="JSON"):
+        generate_copy(make_item(), cfg, client_for(text))
 
 
 # --- local checks ------------------------------------------------------------
@@ -177,13 +285,13 @@ def _request():
     return httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
 
-def test_generate_all_continues_after_item_failures():
-    refusal = fake_response(content=[], stop_reason="refusal")
+def test_claude_generate_all_continues_after_item_failures():
+    refusal = claude_response(content=[], stop_reason="refusal")
     conn_error = anthropic.APIConnectionError(request=_request())
-    client = fake_client(refusal, conn_error, fake_response(CLEAN))
+    client = claude_client(refusal, conn_error, claude_response(CLEAN))
     items = [make_item(sku="A"), make_item(sku="B"), make_item(sku="C")]
 
-    results, failures = generate_all(items, CFG, client)
+    results, failures = generate_all(items, CLAUDE_CFG, client)
 
     assert [r.sku for r in results] == ["C"]
     assert [f.sku for f in failures] == ["A", "B"]
@@ -191,11 +299,38 @@ def test_generate_all_continues_after_item_failures():
     assert "connection" in failures[1].error
 
 
-def test_generate_all_stops_on_authentication_error():
+def test_claude_generate_all_stops_on_authentication_error():
     auth = anthropic.AuthenticationError(
         "invalid x-api-key", response=httpx2.Response(401, request=_request()), body=None
     )
-    client = fake_client(auth, fake_response(CLEAN))
-    with pytest.raises(anthropic.AuthenticationError):
-        generate_all([make_item(sku="A"), make_item(sku="B")], CFG, client)
+    client = claude_client(auth, claude_response(CLEAN))
+    with pytest.raises(CredentialsError, match="Claude"):
+        generate_all([make_item(sku="A"), make_item(sku="B")], CLAUDE_CFG, client)
     assert client.beta.messages.create.call_count == 1
+
+
+def test_gemini_generate_all_continues_after_rate_limit_and_server_error():
+    rate_limit = gemini_error(genai_errors.ClientError, 429, "RESOURCE_EXHAUSTED", "quota exceeded")
+    server = gemini_error(genai_errors.ServerError, 503, "UNAVAILABLE", "overloaded")
+    client = gemini_client(rate_limit, server, gemini_response(CLEAN))
+    items = [make_item(sku="A"), make_item(sku="B"), make_item(sku="C")]
+
+    results, failures = generate_all(items, GEMINI_CFG, client)
+
+    assert [r.sku for r in results] == ["C"]
+    assert [(f.sku, f.error) for f in failures] == [
+        ("A", "API error 429: quota exceeded"),
+        ("B", "API error 503: overloaded"),
+    ]
+
+
+@pytest.mark.parametrize("code, status, reason", [
+    (400, "INVALID_ARGUMENT", "API_KEY_INVALID"),
+    (403, "PERMISSION_DENIED", None),
+])
+def test_gemini_generate_all_stops_on_bad_key(code, status, reason):
+    bad_key = gemini_error(genai_errors.ClientError, code, status, "API key not valid", reason)
+    client = gemini_client(bad_key, gemini_response(CLEAN))
+    with pytest.raises(CredentialsError, match="Gemini"):
+        generate_all([make_item(sku="A"), make_item(sku="B")], GEMINI_CFG, client)
+    assert client.models.generate_content.call_count == 1

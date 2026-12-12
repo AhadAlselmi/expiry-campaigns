@@ -1,24 +1,29 @@
-"""Generate Arabic ad copy for campaign items with Claude.
+"""Generate Arabic ad copy for campaign items with an LLM (Gemini or Claude).
 
 The model only receives facts computed elsewhere (prices and the effective
 discount come from src/rules.py via item.pricing). Every generated text is
 checked locally; problems are returned as `issues` for the human reviewer,
 never silently accepted or dropped.
+
+The provider is chosen by `copy_generator.provider` in settings.yaml. Each
+provider is a small function that sends one request and returns the raw JSON
+text and the model that answered; everything else is shared.
 """
 
 import json
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Callable
 
 import anthropic
 from dotenv import load_dotenv
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 from src.formatting import format_date, format_price
 from src.loader import CampaignItem
-
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 COPY_SCHEMA = {
     "type": "object",
@@ -54,12 +59,16 @@ class CopyGenerationError(RuntimeError):
     """The model did not return usable copy for one item."""
 
 
+class CredentialsError(RuntimeError):
+    """The API rejected the credentials; every item would fail the same way."""
+
+
 @dataclass
 class CopyResult:
     sku: str
     headline: str
     body: str
-    model: str                       # model that actually answered (may be a fallback)
+    model: str                       # model that actually answered
     issues: list[str] = field(default_factory=list)
 
 
@@ -67,12 +76,6 @@ class CopyResult:
 class CopyFailure:
     sku: str
     error: str
-
-
-def make_client() -> anthropic.Anthropic:
-    """Client with credentials from the environment (.env is loaded if present)."""
-    load_dotenv()
-    return anthropic.Anthropic()
 
 
 def build_facts(item: CampaignItem) -> str:
@@ -154,32 +157,109 @@ def check_copy(headline: str, body: str, item: CampaignItem, cfg: dict[str, Any]
     return issues
 
 
-# --- generation --------------------------------------------------------------
+# --- providers -----------------------------------------------------------------
+# Each provider: (system, facts, provider_cfg, client) -> (json_text, model_used).
+# Raises CopyGenerationError for a per-item problem, CredentialsError for bad
+# credentials; other transport errors are converted in generate_all.
 
-def generate_copy(item: CampaignItem, cfg: dict[str, Any], client: anthropic.Anthropic) -> CopyResult:
-    """Generate and check copy for one item. `cfg` is the copy_generator settings section."""
+CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+# Gemini finish reasons that mean the answer is usable / cut off
+_GEMINI_OK = {"STOP"}
+_GEMINI_TRUNCATED = {"MAX_TOKENS"}
+
+
+def call_claude(system: str, facts: str, pcfg: dict[str, Any], client) -> tuple[str, str]:
     response = client.beta.messages.create(
-        model=cfg["model"],
-        max_tokens=int(cfg["max_tokens"]),
-        betas=[FALLBACK_BETA],
+        model=pcfg["model"],
+        max_tokens=int(pcfg["max_tokens"]),
+        betas=[CLAUDE_FALLBACK_BETA],
         fallbacks="default",  # on a safety refusal the API retries on a fallback model
         output_config={
-            "effort": cfg["effort"],
+            "effort": pcfg["effort"],
             "format": {"type": "json_schema", "schema": COPY_SCHEMA},
         },
-        system=SYSTEM_PROMPT.format(max_body_words=cfg["max_body_words"]),
-        messages=[{"role": "user", "content": build_facts(item)}],
+        system=system,
+        messages=[{"role": "user", "content": facts}],
     )
-
     if response.stop_reason == "refusal":
         category = getattr(response.stop_details, "category", None)
         raise CopyGenerationError(f"model refused (category: {category})")
     if response.stop_reason == "max_tokens":
         raise CopyGenerationError("response was cut off (max_tokens reached)")
-
     text = next((b.text for b in response.content if b.type == "text"), None)
     if text is None:
         raise CopyGenerationError("response contained no text")
+    return text, response.model
+
+
+def call_gemini(system: str, facts: str, pcfg: dict[str, Any], client) -> tuple[str, str]:
+    config = genai_types.GenerateContentConfig(
+        system_instruction=system,
+        response_mime_type="application/json",
+        response_json_schema=COPY_SCHEMA,
+        max_output_tokens=int(pcfg["max_output_tokens"]),
+        thinking_config=genai_types.ThinkingConfig(thinking_level=pcfg["thinking_level"].upper()),
+    )
+    response = client.models.generate_content(model=pcfg["model"], contents=facts, config=config)
+
+    feedback = getattr(response, "prompt_feedback", None)
+    if feedback is not None and getattr(feedback, "block_reason", None):
+        raise CopyGenerationError(f"model refused (prompt blocked: {_name(feedback.block_reason)})")
+    if not response.candidates:
+        raise CopyGenerationError("response contained no candidates")
+
+    candidate = response.candidates[0]
+    reason = _name(candidate.finish_reason)
+    if reason in _GEMINI_TRUNCATED:
+        raise CopyGenerationError("response was cut off (max_output_tokens reached)")
+    if reason not in _GEMINI_OK:
+        raise CopyGenerationError(f"model refused or stopped early (finish reason: {reason})")
+
+    parts = candidate.content.parts if candidate.content and candidate.content.parts else []
+    text = "".join(p.text for p in parts if p.text and not p.thought)
+    if not text:
+        raise CopyGenerationError("response contained no text")
+    return text, response.model_version or pcfg["model"]
+
+
+def _name(value: Any) -> str:
+    """Enum or string -> plain name (e.g. FinishReason.STOP -> 'STOP')."""
+    return getattr(value, "name", None) or str(value)
+
+
+PROVIDERS: dict[str, Callable[..., tuple[str, str]]] = {
+    "claude": call_claude,
+    "gemini": call_gemini,
+}
+
+
+def provider_settings(cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    provider = cfg.get("provider", "")
+    if provider not in PROVIDERS:
+        raise ValueError(f"copy_generator.provider must be one of {sorted(PROVIDERS)}, got {provider!r}")
+    return provider, cfg[provider]
+
+
+def make_client(cfg: dict[str, Any]):
+    """Client for the configured provider. Keys come only from the environment
+    (.env is loaded if present): GEMINI_API_KEY for Gemini, ANTHROPIC_API_KEY
+    (or an `ant auth login` profile) for Claude."""
+    provider, _ = provider_settings(cfg)
+    load_dotenv()
+    if provider == "gemini":
+        return genai.Client()
+    return anthropic.Anthropic()
+
+
+# --- generation --------------------------------------------------------------
+
+def generate_copy(item: CampaignItem, cfg: dict[str, Any], client) -> CopyResult:
+    """Generate and check copy for one item. `cfg` is the copy_generator settings section."""
+    provider, pcfg = provider_settings(cfg)
+    system = SYSTEM_PROMPT.format(max_body_words=cfg["max_body_words"])
+    text, model = PROVIDERS[provider](system, build_facts(item), pcfg, client)
+
     try:
         data = json.loads(text)
         headline, body = str(data["headline"]).strip(), str(data["body"]).strip()
@@ -190,26 +270,33 @@ def generate_copy(item: CampaignItem, cfg: dict[str, Any], client: anthropic.Ant
         sku=item.sku,
         headline=headline,
         body=body,
-        model=response.model,
+        model=model,
         issues=check_copy(headline, body, item, cfg),
     )
 
 
 def generate_all(
-    items: list[CampaignItem], cfg: dict[str, Any], client: anthropic.Anthropic
+    items: list[CampaignItem], cfg: dict[str, Any], client
 ) -> tuple[list[CopyResult], list[CopyFailure]]:
-    """Generate copy for every item. A failure on one item does not stop the others,
-    except credential and permission errors, which would fail every item the same way."""
+    """Generate copy for every item. A failure on one item (refusal, rate limit,
+    network) does not stop the others; rejected credentials stop everything,
+    because every item would fail the same way."""
     results, failures = [], []
     for item in items:
         try:
             results.append(generate_copy(item, cfg, client))
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
-            raise
         except CopyGenerationError as exc:
             failures.append(CopyFailure(item.sku, str(exc)))
+        # Claude
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
+            raise CredentialsError(f"Claude rejected the credentials: {exc}") from exc
         except anthropic.APIStatusError as exc:
             failures.append(CopyFailure(item.sku, f"API error {exc.status_code}: {exc.message}"))
         except anthropic.APIConnectionError as exc:
             failures.append(CopyFailure(item.sku, f"connection error: {exc}"))
+        # Gemini (an invalid key is reported as 400 API_KEY_INVALID, or 401/403)
+        except genai_errors.APIError as exc:
+            if exc.code in (401, 403) or "API_KEY_INVALID" in str(exc.details):
+                raise CredentialsError(f"Gemini rejected the credentials: {exc.message}") from exc
+            failures.append(CopyFailure(item.sku, f"API error {exc.code}: {exc.message}"))
     return results, failures
