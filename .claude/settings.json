@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Bash(git push:*)"
+    ],
+    "ask": [
+      "Edit(./data/**)",
+      "Write(./data/**)",
+      "Edit(./assets/products/**)",
+      "Write(./assets/products/**)"
+    ]
+  }
+}

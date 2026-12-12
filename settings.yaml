@@ -1,0 +1,25 @@
+# Application settings. Discount rules live only in src/rules.py, not here.
+# Never put API keys in this file; keys come from environment variables (.env).
+
+timezone: Asia/Riyadh
+currency: SAR
+
+paths:
+  input_csv: data/sample_products.csv
+  product_images: assets/products        # image file name = <sku>.jpg
+  templates: assets/templates
+  fonts: assets/fonts
+  output: output
+  error_report: output/error_report.csv
+  review_queue: output/review_queue.json
+
+image:
+  width: 1080
+  height: 1080
+  template: default.png
+  font: ""                               # Arabic font file in assets/fonts (to be added)
+
+copy_generator:
+  model: claude-sonnet-5-5
+  max_tokens: 400
+  api_key_env: ANTHROPIC_API_KEY         # name of the env variable only, never the key
