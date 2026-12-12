@@ -7,6 +7,7 @@ from src.rules import (
     DISCOUNT_BY_DAYS_LEFT,
     days_left,
     discount_percent,
+    effective_percent,
     final_price,
     is_expired,
 )
@@ -103,3 +104,37 @@ def test_final_price_rejects_non_positive_price(price):
 def test_final_price_rejects_invalid_percent(percent):
     with pytest.raises(ValueError):
         final_price(Decimal("10"), percent)
+
+
+# --- effective_percent -----------------------------------------------------
+
+def test_effective_percent_equals_tier_without_floor():
+    assert final_price(Decimal("6.50"), 20, Decimal("4.00")).effective_percent == 20
+    assert final_price(Decimal("12.00"), 40).effective_percent == 40
+
+
+def test_effective_percent_after_cost_floor_is_real_discount():
+    # 18.00 -> 15.00 is 16.67% off, rounded down to 16 (never overstated)
+    assert final_price(Decimal("18.00"), 40, Decimal("15.00")).effective_percent == 16
+
+
+def test_effective_percent_zero_when_cost_above_price():
+    assert final_price(Decimal("10.00"), 20, Decimal("12.00")).effective_percent == 0
+
+
+@pytest.mark.parametrize(
+    "original, final, expected",
+    [
+        (Decimal("10"), Decimal("7"), 30),
+        (Decimal("3"), Decimal("2"), 33),     # 33.33 -> 33
+        (Decimal("10"), Decimal("10"), 0),
+        (Decimal("10"), Decimal("11"), 0),
+    ],
+)
+def test_effective_percent(original, final, expected):
+    assert effective_percent(original, final) == expected
+
+
+def test_effective_percent_rejects_non_positive_original():
+    with pytest.raises(ValueError):
+        effective_percent(Decimal("0"), Decimal("0"))

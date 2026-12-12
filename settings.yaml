@@ -10,14 +10,26 @@ paths:
   templates: assets/templates
   fonts: assets/fonts
   output: output
+  ads_output: output/ads
   error_report: output/error_report.csv
   review_queue: output/review_queue.json
 
 image:
   width: 1080
   height: 1080
-  template: default.png
-  font: ""                               # Arabic font file in assets/fonts (to be added)
+  # Optional background image in assets/templates (same size as the ad).
+  # Leave empty to use background_color.
+  template: ""
+  # Fonts must support Arabic. A bare file name is looked up in assets/fonts;
+  # an absolute path is used as-is.
+  font_regular: C:/Windows/Fonts/tahoma.ttf
+  font_bold: C:/Windows/Fonts/tahomabd.ttf
+  colors:
+    background: "#FFF8EE"
+    accent: "#C62828"       # discount badge and new price
+    text: "#1F1F1F"
+    muted: "#7A7A7A"        # old price and validity line
+  currency_label: ر.س
 
 copy_generator:
   model: claude-sonnet-5-5

@@ -6,7 +6,7 @@ Do not duplicate these rules anywhere else in the codebase.
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Optional
 
 # Days left -> discount percentage. Products outside this table get no campaign.
@@ -47,6 +47,7 @@ class PriceResult:
     discounted_price: Decimal  # price after discount, before the cost floor
     final_price: Decimal       # price shown in the campaign
     cost_floor_applied: bool   # True if the cost floor raised the price; flag in review
+    effective_percent: int     # real discount after the cost floor, rounded down (shown in ads)
 
 
 def final_price(price: Decimal, percent: int, cost: Optional[Decimal] = None) -> PriceResult:
@@ -75,4 +76,15 @@ def final_price(price: Decimal, percent: int, cost: Optional[Decimal] = None) ->
         discounted_price=discounted,
         final_price=final,
         cost_floor_applied=floor_applied,
+        effective_percent=effective_percent(price, final),
     )
+
+
+def effective_percent(original: Decimal, final: Decimal) -> int:
+    """Real discount from original to final price, rounded down so ads never overstate it."""
+    if original <= 0:
+        raise ValueError("original price must be positive")
+    if final >= original:
+        return 0
+    pct = (original - final) * Decimal(100) / original
+    return int(pct.to_integral_value(rounding=ROUND_FLOOR))
