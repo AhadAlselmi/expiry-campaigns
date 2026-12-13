@@ -18,6 +18,7 @@ from src.copy_generator import (
     CopyGenerationError,
     CredentialsError,
     build_facts,
+    build_system_prompt,
     check_copy,
     generate_all,
     generate_copy,
@@ -28,6 +29,7 @@ from src.loader import CampaignItem
 BASE = {
     "max_body_words": 40,
     "forbidden_phrases": ["أفضل سعر في المملكة", "الأرخص"],
+    "avoid_phrases": ["فرصة رائعة", "الصلاحية"],
     "claude": {"model": "claude-opus-5-5", "effort": "medium", "max_tokens": 16000},
     "gemini": {"model": "gemini-4-hydrogen", "thinking_level": "low", "max_output_tokens": 8192},
 }
@@ -50,7 +52,7 @@ def make_item(sku="SKU-1", name="جبنة شيدر", price="18.00", cost="15.00"
     )
 
 
-CLEAN = {"headline": "جبنة شيدر بسعر مخفض", "body": "اشترِ الآن بخصم 16% بسعر 15.00 ريال، صالحة حتى 13/12/2026."}
+CLEAN = {"headline": "شيدر يذوب على خبزك", "body": "شرائح ذهبية لساندويتش الصباح، الآن بخصم 16% بسعر 15.00 ريال بدل 18.00. أضفها لسلتك اليوم."}
 
 
 # --- Claude fakes ------------------------------------------------------------
@@ -121,7 +123,19 @@ def test_facts_use_effective_percent_not_tier():
     assert "Discount: 16%" in facts
     assert "40" not in facts
     assert "Campaign price: 15.00 SAR" in facts
-    assert "Expiry date: 13/12/2026" in facts
+
+
+def test_facts_do_not_mention_expiry():
+    facts = build_facts(make_item())
+    assert "13/12/2026" not in facts
+    assert "xpir" not in facts and "Days left" not in facts
+
+
+def test_system_prompt_lists_phrases_to_avoid():
+    prompt = build_system_prompt(CFG)
+    assert "«فرصة رائعة»" in prompt and "«الصلاحية»" in prompt
+    assert "40 words" in prompt
+    assert "Do not mention expiry" in prompt
 
 
 def test_facts_without_discount_say_so():
@@ -271,6 +285,16 @@ def test_numbers_from_product_name_are_allowed():
 def test_forbidden_phrase_is_flagged_even_with_diacritics():
     issues = check_copy("أفضلُ سعرٍ في المملكة", "عرض", make_item(), CFG)
     assert issues == ["forbidden phrase: أفضل سعر في المملكة"]
+
+
+def test_phrase_to_avoid_is_flagged():
+    issues = check_copy("فرصة رائعة", "قبل انتهاء الصلاحية", make_item(), CFG)
+    assert issues == ["phrase to avoid: فرصة رائعة", "phrase to avoid: الصلاحية"]
+
+
+def test_expiry_date_or_days_left_in_copy_are_flagged():
+    issues = check_copy("عرض", "حتى 13/12/2026 وباقي 1 يوم", make_item(), CFG)
+    assert issues == ["numbers not in the product facts: 1, 12, 13, 2026"]
 
 
 def test_long_body_and_empty_headline_are_flagged():

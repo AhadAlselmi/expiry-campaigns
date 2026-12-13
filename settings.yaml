@@ -47,6 +47,18 @@ copy_generator:
     effort: medium                       # low | medium | high | xhigh | max
     max_tokens: 16000                    # ceiling incl. thinking; the copy itself is short
 
+  # Style: clichés and any talk of expiry. Listed in the prompt as words to
+  # avoid; generated copy that still contains one is flagged for the reviewer.
+  avoid_phrases:
+    - فرصة رائعة
+    - لا تفوت
+    - استمتع
+    - الصلاحية
+    - تاريخ الانتهاء
+    - ينتهي
+    - يتبقى
+    - قبل فوات الأوان
+
   # Phrases the copy must never contain (false or unverifiable claims).
   # Generated copy that contains one is flagged in the review queue.
   forbidden_phrases:

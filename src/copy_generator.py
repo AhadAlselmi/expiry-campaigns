@@ -22,7 +22,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
-from src.formatting import format_date, format_price
+from src.formatting import format_price
 from src.loader import CampaignItem
 
 COPY_SCHEMA = {
@@ -36,19 +36,24 @@ COPY_SCHEMA = {
 }
 
 SYSTEM_PROMPT = """\
-You write short ad copy in Arabic (Modern Standard Arabic) for a Saudi grocery \
-store's near-expiry discount campaign. The copy appears next to an ad image that \
-already shows the product, the prices and the discount.
+You write short, attractive ad copy in Arabic (Modern Standard Arabic) for a Saudi \
+grocery store's discount campaign. The copy appears next to an ad image that \
+already shows the product photo, both prices, the discount and the validity date.
 
-Write warm, persuasive copy that is strictly truthful:
+Style:
+- Make people want this specific product: its taste or texture, how people enjoy \
+it, a serving idea or a moment it suits. Be vivid and appetizing, not generic.
+- A catchy headline and a confident call to action. Short sentences, natural rhythm.
+- Open differently each time. Do not use these words or phrases: {avoid_phrases}.
+
+Truthfulness (strict):
 - Use only the facts in the request. If you mention a number, it must be exactly \
-one of the given values (discount percent, prices in SAR, expiry date, days left).
-- Do not make claims that cannot be verified: no superlatives about prices or the \
-store (for example "أفضل سعر في المملكة" or "الأرخص"), no health or quality \
-guarantees, no invented stock limits or deadlines.
-- The product is close to its expiry date. Be honest about it: present it as a \
-chance to buy now at a lower price for use before the expiry date. Never imply a \
-long shelf life.
+one of the given values (discount percent, prices in SAR).
+- No claims that cannot be verified: no superlatives about prices or the store \
+(for example "أفضل سعر في المملكة" or "الأرخص"), no health or quality guarantees, \
+no invented stock limits or deadlines.
+- Do not mention expiry, shelf life, validity dates or days left, and do not imply \
+the product keeps for a long time.
 - If the request says there is no discount, do not mention a discount.
 - No emojis and no hashtags.
 
@@ -89,11 +94,17 @@ def build_facts(item: CampaignItem) -> str:
         lines.append(f"Discount: {p.effective_percent}%")
     else:
         lines.append("Discount: none (the price is not reduced; do not mention a discount)")
-    lines += [
-        f"Expiry date: {format_date(item.expiry_date)}",
-        f"Days left before expiry: {item.days_left}",
-    ]
+    # The expiry date is deliberately not sent: the ad image shows it, and the
+    # copy must not talk about expiry.
     return "\n".join(lines)
+
+
+def build_system_prompt(cfg: dict[str, Any]) -> str:
+    avoid = cfg.get("avoid_phrases", [])
+    return SYSTEM_PROMPT.format(
+        max_body_words=cfg["max_body_words"],
+        avoid_phrases="، ".join(f"«{p}»" for p in avoid) if avoid else "(none)",
+    )
 
 
 # --- local checks ------------------------------------------------------------
@@ -119,14 +130,8 @@ def _normalize(text: str) -> str:
 
 def allowed_numbers(item: CampaignItem) -> set[Decimal]:
     p = item.pricing
-    allowed = {
-        p.original_price,
-        p.final_price,
-        Decimal(item.days_left),
-        Decimal(item.expiry_date.day),
-        Decimal(item.expiry_date.month),
-        Decimal(item.expiry_date.year),
-    }
+    # Dates and days left are not allowed: the copy must not mention expiry.
+    allowed = {p.original_price, p.final_price}
     if p.effective_percent > 0:
         allowed.add(Decimal(p.effective_percent))
     return allowed | _numbers(item.name_ar)
@@ -144,6 +149,9 @@ def check_copy(headline: str, body: str, item: CampaignItem, cfg: dict[str, Any]
     for phrase in cfg.get("forbidden_phrases", []):
         if _normalize(phrase) in text:
             issues.append(f"forbidden phrase: {phrase}")
+    for phrase in cfg.get("avoid_phrases", []):
+        if _normalize(phrase) in text:
+            issues.append(f"phrase to avoid: {phrase}")
 
     unknown = _numbers(text) - allowed_numbers(item)
     if unknown:
@@ -257,7 +265,7 @@ def make_client(cfg: dict[str, Any]):
 def generate_copy(item: CampaignItem, cfg: dict[str, Any], client) -> CopyResult:
     """Generate and check copy for one item. `cfg` is the copy_generator settings section."""
     provider, pcfg = provider_settings(cfg)
-    system = SYSTEM_PROMPT.format(max_body_words=cfg["max_body_words"])
+    system = build_system_prompt(cfg)
     text, model = PROVIDERS[provider](system, build_facts(item), pcfg, client)
 
     try:
