@@ -128,17 +128,26 @@ def _normalize(text: str) -> str:
     return _DIACRITICS.sub("", text)
 
 
-def allowed_numbers(item: CampaignItem) -> set[Decimal]:
-    p = item.pricing
+def _allowed_numbers(name_ar: str, pricing) -> set[Decimal]:
     # Dates and days left are not allowed: the copy must not mention expiry.
-    allowed = {p.original_price, p.final_price}
-    if p.effective_percent > 0:
-        allowed.add(Decimal(p.effective_percent))
-    return allowed | _numbers(item.name_ar)
+    allowed = {pricing.original_price, pricing.final_price}
+    if pricing.effective_percent > 0:
+        allowed.add(Decimal(pricing.effective_percent))
+    return allowed | _numbers(name_ar)
+
+
+def allowed_numbers(item: CampaignItem) -> set[Decimal]:
+    return _allowed_numbers(item.name_ar, item.pricing)
 
 
 def check_copy(headline: str, body: str, item: CampaignItem, cfg: dict[str, Any]) -> list[str]:
     """Return problems for the reviewer; an empty list means no problem was found."""
+    return check_copy_facts(headline, body, item.name_ar, item.pricing, cfg)
+
+
+def check_copy_facts(headline: str, body: str, name_ar: str, pricing, cfg: dict[str, Any]) -> list[str]:
+    """Same checks as check_copy, from the product name and a rules.PriceResult
+    (used to re-check copy edited by the reviewer)."""
     issues = []
     if not headline.strip():
         issues.append("empty headline")
@@ -153,7 +162,7 @@ def check_copy(headline: str, body: str, item: CampaignItem, cfg: dict[str, Any]
         if _normalize(phrase) in text:
             issues.append(f"phrase to avoid: {phrase}")
 
-    unknown = _numbers(text) - allowed_numbers(item)
+    unknown = _numbers(text) - _allowed_numbers(name_ar, pricing)
     if unknown:
         listed = ", ".join(sorted(str(n) for n in unknown))
         issues.append(f"numbers not in the product facts: {listed}")
