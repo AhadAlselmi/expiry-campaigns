@@ -2,17 +2,20 @@
 
     python -m src.cli build [--date YYYY-MM-DD] [--force] [--csv PATH]
     python -m src.cli review
+    python -m src.cli export [--date YYYY-MM-DD]
 """
 
 import argparse
 import sys
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from src.config import load_settings, today_in
 from src.copy_generator import CredentialsError, generate_all, make_client
+from src.export import export_approved
 from src.image_builder import save_ad
 from src.loader import load_products, write_error_report
 from src.review_queue import entry_from, load_queue, new_queue, save_queue
@@ -74,6 +77,28 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
     return BuildSummary(today, len(entries), len(loaded.errors), len(loaded.skipped), len(failures))
 
 
+def run_export(settings: dict[str, Any], root: Path, today: date) -> int:
+    paths = settings["paths"]
+    queue_path = root / paths["review_queue"]
+    if not queue_path.exists():
+        print(f"error: no review queue at {paths['review_queue']}; run build first", file=sys.stderr)
+        return 1
+    result = export_approved(
+        load_queue(queue_path), root, root / paths["exports"], today,
+        datetime.now(ZoneInfo(settings["timezone"])),
+    )
+    folder = result.folder.relative_to(root).as_posix()
+    print(f"date: {today}")
+    print(f"exported: {len(result.exported)} -> {folder}")
+    not_approved = sum(1 for _, reason, _ in result.skipped if reason == "not_approved")
+    print(f"not approved yet: {not_approved}")
+    for sku, reason, detail in result.skipped:
+        if reason != "not_approved":
+            print(f"  skipped {sku}: {reason} ({detail})")
+    print(f"details: {folder}/skipped.csv")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m src.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -82,6 +107,9 @@ def main(argv=None) -> int:
                    help="treat this date as today (default: today in the configured timezone)")
     b.add_argument("--force", action="store_true", help="replace a queue that has review decisions")
     b.add_argument("--csv", help="products CSV to use instead of paths.input_csv (e.g. data/demo_products.csv)")
+    e = sub.add_parser("export", help="export approved campaigns to a new folder")
+    e.add_argument("--date", type=date.fromisoformat,
+                   help="treat this date as today (default: today in the configured timezone)")
     r = sub.add_parser("review", help="open the review page")
     r.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = parser.parse_args(argv)
@@ -106,6 +134,9 @@ def main(argv=None) -> int:
         print(f"data errors: {s.data_errors} -> {settings['paths']['error_report']}")
         print(f"skipped (more than 3 days left): {s.skipped}")
         return 0
+
+    if args.command == "export":
+        return run_export(settings, ROOT, args.date or today_in(settings["timezone"]))
 
     from src.review_app import serve
     serve(settings, ROOT, open_browser=not args.no_browser)

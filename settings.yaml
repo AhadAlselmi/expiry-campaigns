@@ -13,6 +13,7 @@ paths:
   ads_output: output/ads
   error_report: output/error_report.csv
   review_queue: output/review_queue.json
+  exports: output/exports                # one new folder per export
 
 demo:
   # scripts/make_demo_data.py copies the sample CSV here with expiry dates
