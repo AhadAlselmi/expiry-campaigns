@@ -25,6 +25,19 @@ review:
   host: 127.0.0.1                        # local only; do not change to 0.0.0.0
   port: 8765
 
+# Store identity for the review page and the export preview (not the ad images).
+brand:
+  name: كيو
+  logo: assets/brand/kayo_logo.png
+  colors:
+    primary: "#74C7D0"        # logo turquoise: header and accents
+    primary_dark: "#18656E"   # buttons and prices: white text on it stays readable
+    on_primary: "#0B3A40"     # text placed on the turquoise header
+    background: "#EAF7F8"     # page background
+    text: "#1F2D30"
+  # Closest installed match to the logo lettering; the next names are fallbacks.
+  font_family: '"Sakkal Majalla", "Traditional Arabic", Tahoma, sans-serif'
+
 image:
   width: 1080
   height: 1080

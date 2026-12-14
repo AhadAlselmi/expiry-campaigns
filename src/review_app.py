@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, quote, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
+from src.brand import BASE_CSS, DEFAULT_BRAND, brand_settings, css_variables, final_ads_page, header_html
 from src.review_queue import (
     APPROVED,
     PENDING,
@@ -43,30 +44,32 @@ MESSAGES = {
 }
 
 PAGE_CSS = """
-body{font-family:Tahoma,Arial,sans-serif;background:#f6f4ef;color:#1f1f1f;margin:0}
-header{background:#1f1f1f;color:#fff;padding:16px 24px}
-header h1{margin:0 0 6px;font-size:22px}
-.counts span{margin-left:16px}
-main{max-width:1100px;margin:0 auto;padding:16px}
-.msg{padding:10px 14px;border-radius:6px;margin-bottom:12px}
-.msg.ok{background:#e3f2e1}.msg.err{background:#fde2e1}
-.card{display:flex;gap:20px;background:#fff;border-radius:10px;padding:16px;margin-bottom:16px;
-      border-right:6px solid #bbb;box-shadow:0 1px 3px rgba(0,0,0,.08)}
-.card.approved{border-right-color:#2e7d32}.card.rejected{border-right-color:#c62828;opacity:.75}
-.card.pending{border-right-color:#f9a825}
-.card img{width:320px;height:320px;object-fit:contain;border:1px solid #eee;border-radius:6px}
-.info{flex:1;min-width:0}
-.info h2{margin:0 0 6px;font-size:20px}.sku{color:#888;font-size:14px;font-weight:normal}
-.price s{color:#888}.price b{color:#c62828}
-.flags{background:#fff7e0;border:1px solid #f1d58a;border-radius:6px;padding:8px 28px 8px 8px}
+.counts{font-size:18px}
+.msg{padding:10px 14px;border-radius:8px;margin-bottom:12px}
+.msg.ok{background:#e1f4ea}.msg.err{background:#fde2e1}
+.card{display:flex;gap:20px;background:#fff;border-radius:14px;padding:16px;margin-bottom:16px;
+      border-right:6px solid #bbb;box-shadow:0 2px 8px rgba(11,58,64,.10)}
+.card.approved{border-right-color:var(--primary-dark)}.card.rejected{border-right-color:#c62828;opacity:.75}
+.card.pending{border-right-color:#f2b134}
+.card img{width:320px;max-width:100%;height:auto;aspect-ratio:1;object-fit:contain;border:1px solid #e3eef0;
+      border-radius:10px}
+.card{flex-wrap:wrap}.info{flex:1;min-width:280px}
+.counts{display:flex;flex-wrap:wrap;gap:4px 16px}.counts span{margin:0}
+.info h2{margin:0 0 6px;font-size:28px;color:var(--primary-dark)}
+.sku{color:#7a7a7a;font-size:16px;font-weight:normal}
+.price s{color:#7a7a7a}.price b{color:var(--primary-dark)}
+.flags{background:#fff7e0;border:1px solid #f1d58a;border-radius:8px;padding:8px 28px 8px 8px}
 label{display:block;margin-top:8px;font-weight:bold}
-input[type=text],textarea{width:100%;box-sizing:border-box;font:inherit;padding:6px;margin-top:4px}
-textarea{height:90px}
+input[type=text],textarea{width:100%;box-sizing:border-box;font:inherit;padding:6px 8px;margin-top:4px;
+      border:1px solid #b9dde1;border-radius:8px}
+input[type=text]:focus,textarea:focus{outline:2px solid var(--primary);border-color:var(--primary)}
+textarea{height:100px}
 .ack{font-weight:normal;margin-top:10px}
 .buttons{margin-top:12px;display:flex;gap:8px}
-button{font:inherit;padding:8px 18px;border:0;border-radius:6px;cursor:pointer}
-.approve{background:#2e7d32;color:#fff}.save{background:#e0e0e0}.reject{background:#c62828;color:#fff}
-.meta{color:#888;font-size:12px;margin-top:8px}
+button{font:inherit;font-weight:bold;padding:6px 20px;border:0;border-radius:8px;cursor:pointer}
+.approve{background:var(--primary-dark);color:#fff}.save{background:#d6eef1;color:var(--text)}
+.reject{background:#c62828;color:#fff}
+.meta{color:#7a7a7a;font-size:15px;margin-top:8px}
 """
 
 
@@ -129,7 +132,7 @@ def render_entry(entry: ReviewEntry, token: str, currency: str, message: str = "
 
 
 def render_page(queue: ReviewQueue, token: str, currency: str, message: str = "",
-                message_sku: str = "") -> str:
+                message_sku: str = "", brand: dict[str, Any] | None = None, logo_src: str = "") -> str:
     """The message is shown inside the card it belongs to, or at the top otherwise."""
     c = queue.counts()
     skus = {e.sku for e in queue.entries}
@@ -140,23 +143,26 @@ def render_page(queue: ReviewQueue, token: str, currency: str, message: str = ""
     )
     if not cards:
         cards = "<p>لا توجد منتجات في طابور المراجعة.</p>"
+    brand = brand or DEFAULT_BRAND
+    counts = f"""<div class="counts"><span>بانتظار المراجعة: {c[PENDING]}</span><span>معتمد: {c[APPROVED]}</span>
+<span>مرفوض: {c[REJECTED]}</span><span>تاريخ التجهيز: {_e(_ar_date(queue.reference_date))}</span>
+<span><a href="/preview">شكل الإعلانات المعتمدة ←</a></span></div>"""
     return f"""<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<title>مراجعة حملة العروض</title><style>{PAGE_CSS}</style></head>
-<body><header><h1>مراجعة حملة العروض</h1>
-<div class="counts"><span>بانتظار المراجعة: {c[PENDING]}</span><span>معتمد: {c[APPROVED]}</span>
-<span>مرفوض: {c[REJECTED]}</span><span>تاريخ التجهيز: {_e(_ar_date(queue.reference_date))}</span></div>
-</header><main>{msg_html}{cards}</main></body></html>"""
+<title>مراجعة حملة العروض</title><style>{css_variables(brand)}{BASE_CSS}{PAGE_CSS}</style></head>
+<body>{header_html(brand, logo_src, "مراجعة حملة العروض", counts)}<main>{msg_html}{cards}</main></body></html>"""
 
 
 class ReviewApp:
     def __init__(self, queue_path: Path, root: Path, copy_cfg: dict[str, Any], currency: str = "",
-                 token: str | None = None):
+                 token: str | None = None, brand: dict[str, Any] | None = None):
         self.queue_path = queue_path
         self.root = root.resolve()
         self.copy_cfg = copy_cfg
         self.currency = currency
         self.token = token or secrets.token_urlsafe(32)
+        self.brand = brand or DEFAULT_BRAND
+        self.logo_src = "/brand/logo" if self._logo_file() else ""
 
     # --- WSGI ---------------------------------------------------------------
     def __call__(self, environ: dict, start_response: Callable) -> Iterable[bytes]:
@@ -169,8 +175,21 @@ class ReviewApp:
             query = parse_qs(environ.get("QUERY_STRING", ""))
             message = query.get("msg", [""])[0]
             message_sku = query.get("sku", [""])[0]
-            page = render_page(load_queue(self.queue_path), self.token, self.currency, message, message_sku)
+            page = render_page(load_queue(self.queue_path), self.token, self.currency, message, message_sku,
+                               self.brand, self.logo_src)
             return self._respond(start_response, "200 OK", "text/html; charset=utf-8", page.encode("utf-8"))
+        if method == "GET" and path == "/preview":
+            approved = [e for e in load_queue(self.queue_path).entries if e.status == APPROVED]
+            page = final_ads_page(
+                approved, self.brand, lambda e: f"/ads/{quote(e.sku, safe='')}", self.logo_src, self.currency,
+                "شكل الإعلانات بعد الاعتماد", '<a href="/">→ العودة إلى المراجعة</a>',
+            )
+            return self._respond(start_response, "200 OK", "text/html; charset=utf-8", page.encode("utf-8"))
+        if method == "GET" and path == "/brand/logo":
+            logo = self._logo_file()
+            if not logo:
+                return self._text(start_response, "404 Not Found", "not found")
+            return self._respond(start_response, "200 OK", "image/png", logo.read_bytes())
         if method == "GET" and path.startswith("/ads/"):
             return self._ad_image(start_response, path[len("/ads/"):])
         if method == "POST" and path.startswith("/entries/"):
@@ -235,6 +254,12 @@ class ReviewApp:
         return [b""]
 
     # --- helpers --------------------------------------------------------------
+    def _logo_file(self) -> Path | None:
+        if not self.brand.get("logo"):
+            return None
+        file = (self.root / self.brand["logo"]).resolve()
+        return file if file.is_relative_to(self.root) and file.is_file() else None
+
     @staticmethod
     def _host_ok(environ) -> bool:
         host = environ.get("HTTP_HOST") or environ.get("SERVER_NAME", "")
@@ -272,7 +297,8 @@ def serve(settings: dict[str, Any], root: Path, open_browser: bool = True) -> No
     queue_path = root / settings["paths"]["review_queue"]
     if not queue_path.exists():
         raise SystemExit(f"no review queue at {queue_path}; run: python -m src.cli build")
-    app = ReviewApp(queue_path, root, settings["copy_generator"], settings["image"].get("currency_label", ""))
+    app = ReviewApp(queue_path, root, settings["copy_generator"], settings["image"].get("currency_label", ""),
+                    brand=brand_settings(settings))
     with make_server(host, port, app, handler_class=_QuietHandler) as server:
         url = f"http://{host}:{port}/"
         print(f"review page: {url}  (keep this window open; Ctrl+C to stop)")

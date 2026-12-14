@@ -205,3 +205,42 @@ def test_unknown_action_and_sku(app):
     assert post(app, "SKU-1", action="publish")["status"] == "400 Bad Request"
     r = call(app, "POST", "/entries/SKU-404", {"token": TOKEN, "action": "approve"})
     assert r["status"] == "404 Not Found"
+
+
+
+# --- brand and preview -------------------------------------------------------------
+
+BRAND = {"name": "كيو", "logo": "logo.png", "font_family": '"Sakkal Majalla", Tahoma',
+         "colors": {"primary": "#74C7D0", "primary_dark": "#18656E", "on_primary": "#0B3A40",
+                    "background": "#EAF7F8", "text": "#1F2D30"}}
+
+
+def test_page_uses_brand_colors_font_and_logo(app, tmp_path):
+    (tmp_path / "logo.png").write_bytes(b"logo-bytes")
+    branded = ReviewApp(app.queue_path, tmp_path, COPY_CFG, "ر.س", token=TOKEN, brand=BRAND)
+    r = call(branded)
+    page = r["body"].decode("utf-8")
+    assert r["status"].startswith("200")
+    assert "--primary:#74C7D0" in page and "Sakkal Majalla" in page
+    assert 'src="/brand/logo"' in page and 'href="/preview"' in page
+    r = call(branded, path="/brand/logo")
+    assert r["status"].startswith("200") and r["body"] == b"logo-bytes"
+
+
+def test_missing_or_outside_logo_is_not_served(app, tmp_path):
+    (tmp_path.parent / "outside.png").write_bytes(b"x")
+    for logo in ("missing.png", "../outside.png"):
+        branded = ReviewApp(app.queue_path, tmp_path, COPY_CFG, token=TOKEN, brand={**BRAND, "logo": logo})
+        assert call(branded, path="/brand/logo")["status"].startswith("404")
+        assert "/brand/logo" not in call(branded)["body"].decode("utf-8")
+
+
+def test_preview_lists_only_approved_ads(app):
+    assert "لا توجد إعلانات معتمدة" in call(app, path="/preview")["body"].decode("utf-8")
+    post(app, "SKU-1", action="approve")
+    r = call(app, path="/preview")
+    page = r["body"].decode("utf-8")
+    assert r["status"].startswith("200")
+    assert 'src="/ads/SKU-1"' in page and "حليب الصباح" in page
+    assert "&lt;b&gt;طازج&lt;/b&gt;" in page  # copy is escaped
+    assert "/ads/SKU-4" not in page and "/ads/SKU-9" not in page

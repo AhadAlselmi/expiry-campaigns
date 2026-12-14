@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from src.config import load_settings, today_in
 from src.copy_generator import CredentialsError, generate_all, make_client
+from src.brand import brand_settings
 from src.export import export_approved
 from src.image_builder import save_ad
 from src.loader import load_products, write_error_report
@@ -86,6 +87,7 @@ def run_export(settings: dict[str, Any], root: Path, today: date) -> int:
     result = export_approved(
         load_queue(queue_path), root, root / paths["exports"], today,
         datetime.now(ZoneInfo(settings["timezone"])),
+        brand_settings(settings), settings["image"].get("currency_label", ""),
     )
     folder = result.folder.relative_to(root).as_posix()
     print(f"date: {today}")
@@ -95,6 +97,7 @@ def run_export(settings: dict[str, Any], root: Path, today: date) -> int:
     for sku, reason, detail in result.skipped:
         if reason != "not_approved":
             print(f"  skipped {sku}: {reason} ({detail})")
+    print(f"preview: {folder}/preview.html")
     print(f"details: {folder}/skipped.csv")
     return 0
 

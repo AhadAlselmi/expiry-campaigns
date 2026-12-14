@@ -10,6 +10,8 @@ on the export day, because time passes between review and export:
 - the ad image must exist
 
 Every export goes to a new folder; earlier exports are never overwritten.
+The folder also gets preview.html, which shows the exported ads the way
+customers will see them (store logo, ad image, headline, text and price).
 """
 
 import csv
@@ -20,7 +22,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from typing import Any
+
 from src import rules
+from src.brand import DEFAULT_BRAND, final_ads_page
 from src.review_queue import APPROVED, ReviewEntry, ReviewQueue
 
 CAMPAIGN_FIELDS = [
@@ -97,11 +102,12 @@ def _new_folder(exports_dir: Path, now: datetime) -> Path:
 
 
 def export_approved(queue: ReviewQueue, root: Path, exports_dir: Path, today: date,
-                    now: datetime) -> ExportResult:
+                    now: datetime, brand: dict[str, Any] | None = None, currency: str = "") -> ExportResult:
     folder = _new_folder(exports_dir, now)
     (folder / "ads").mkdir()
     result = ExportResult(folder)
     rows = []
+    exported_entries = []
 
     for entry in queue.entries:
         problem = check_entry(entry, today, root)
@@ -113,6 +119,7 @@ def export_approved(queue: ReviewQueue, root: Path, exports_dir: Path, today: da
         days = rules.days_left(date.fromisoformat(entry.expiry_date), today)
         rows.append(_row(entry, days, ad_name))
         result.exported.append(entry.sku)
+        exported_entries.append(entry)
 
     # utf-8-sig so Excel shows Arabic correctly
     with open(folder / "campaigns.csv", "w", encoding="utf-8-sig", newline="") as f:
@@ -125,4 +132,14 @@ def export_approved(queue: ReviewQueue, root: Path, exports_dir: Path, today: da
         writer = csv.writer(f)
         writer.writerow(["sku", "reason", "detail"])
         writer.writerows(result.skipped)
+
+    brand = brand or DEFAULT_BRAND
+    logo_src = ""
+    logo = (root / brand["logo"]) if brand.get("logo") else None
+    if logo and logo.is_file():
+        logo_src = "logo" + logo.suffix
+        shutil.copy2(logo, folder / logo_src)
+    page = final_ads_page(exported_entries, brand, lambda e: f"ads/{e.sku}.png", logo_src, currency,
+                          "الإعلانات المعتمدة", f"<div>تاريخ التصدير: {today:%d/%m/%Y}</div>")
+    (folder / "preview.html").write_text(page, encoding="utf-8")
     return result

@@ -146,3 +146,35 @@ def test_export_does_not_change_the_queue_or_ads(root):
     before = (root / entry.ad_image).read_bytes(), entry.status
     run(root, [entry])
     assert ((root / entry.ad_image).read_bytes(), entry.status) == before
+
+
+# --- preview.html ------------------------------------------------------------------
+
+BRAND = {
+    "name": "كيو", "logo": "brand/logo.png", "font_family": "Tahoma",
+    "colors": {"primary": "#74C7D0", "primary_dark": "#18656E", "on_primary": "#0B3A40",
+               "background": "#EAF7F8", "text": "#1F2D30"},
+}
+
+
+def test_preview_shows_only_exported_ads_with_brand(root):
+    (root / "brand").mkdir()
+    (root / "brand" / "logo.png").write_bytes(b"logo")
+    milk = make_entry(root, "SKU-1", "6.50", "4.00", "2026-12-15", name="حليب")
+    pending = make_entry(root, "SKU-9", "12.00", None, "2026-12-13", name="زبدة", approved=False)
+    result = export_approved(new_queue([milk, pending], BUILD_DAY), root, root / "exports",
+                             BUILD_DAY, NOW, BRAND, "ر.س")
+
+    page = (result.folder / "preview.html").read_text(encoding="utf-8")
+    assert 'src="ads/SKU-1.png"' in page and "عنوان حليب" in page and "نص حليب" in page
+    assert "<s>6.50</s>" in page and "5.20 ر.س" in page
+    assert "SKU-9" not in page and "زبدة" not in page
+    assert "#74C7D0" in page and 'src="logo.png"' in page
+    assert (result.folder / "logo.png").read_bytes() == b"logo"
+
+
+def test_preview_without_logo_or_approved_ads(root):
+    result = run(root, [make_entry(root, "A", "6.50", "4.00", "2026-12-15", approved=False)])
+    page = (result.folder / "preview.html").read_text(encoding="utf-8")
+    assert "لا توجد إعلانات معتمدة" in page
+    assert "<img" not in page
