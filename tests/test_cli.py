@@ -39,6 +39,7 @@ def project(tmp_path):
         "review_queue": "out/review_queue.json",
     })
     settings["copy_generator"]["provider"] = "gemini"
+    settings["copy_generator"]["gemini"]["requests_per_minute"] = 0  # mocked client: no need to wait
     return tmp_path, settings
 
 
@@ -107,6 +108,12 @@ def test_rebuild_removes_ads_of_products_no_longer_in_campaign(project):
     assert sorted(p.name for p in (root / "out" / "ads").glob("*.png")) == ["SKU-1001.png", "SKU-1006.png"]
     assert (root / "out" / "ads" / "notes.txt").is_file()
     assert (root / "images" / "SKU-1004.jpg").is_file()  # product photos are never touched
+
+
+def test_cli_csv_option_rejects_missing_file(capsys):
+    from src.cli import main
+    assert main(["build", "--csv", "data/does_not_exist.csv"]) == 1
+    assert "CSV not found" in capsys.readouterr().err
 
 
 def test_rebuild_protects_review_decisions(project):

@@ -22,3 +22,6 @@ output/*
 Thumbs.db
 .vscode/
 .idea/
+
+# Generated demo data (dates depend on the demo day)
+data/demo_products.csv

@@ -1,6 +1,6 @@
 """Command line entry point.
 
-    python -m src.cli build [--date YYYY-MM-DD] [--force]
+    python -m src.cli build [--date YYYY-MM-DD] [--force] [--csv PATH]
     python -m src.cli review
 """
 
@@ -81,6 +81,7 @@ def main(argv=None) -> int:
     b.add_argument("--date", type=date.fromisoformat,
                    help="treat this date as today (default: today in the configured timezone)")
     b.add_argument("--force", action="store_true", help="replace a queue that has review decisions")
+    b.add_argument("--csv", help="products CSV to use instead of paths.input_csv (e.g. data/demo_products.csv)")
     r = sub.add_parser("review", help="open the review page")
     r.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = parser.parse_args(argv)
@@ -89,11 +90,17 @@ def main(argv=None) -> int:
 
     if args.command == "build":
         today = args.date or today_in(settings["timezone"])
+        if args.csv:
+            if not (ROOT / args.csv).is_file():
+                print(f"error: CSV not found: {args.csv}", file=sys.stderr)
+                return 1
+            settings["paths"]["input_csv"] = args.csv
         try:
             s = build(settings, ROOT, today, make_client(settings["copy_generator"]), args.force)
         except (QueueHasDecisions, CredentialsError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        print(f"products: {settings['paths']['input_csv']}")
         print(f"date: {s.reference_date}")
         print(f"in review: {s.in_review} (copy failed for {s.copy_failures}; write it in the review page)")
         print(f"data errors: {s.data_errors} -> {settings['paths']['error_report']}")

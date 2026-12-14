@@ -12,6 +12,7 @@ text and the model that answered; everything else is shared.
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
@@ -262,11 +263,23 @@ def make_client(cfg: dict[str, Any]):
     """Client for the configured provider. Keys come only from the environment
     (.env is loaded if present): GEMINI_API_KEY for Gemini, ANTHROPIC_API_KEY
     (or an `ant auth login` profile) for Claude."""
-    provider, _ = provider_settings(cfg)
+    provider, pcfg = provider_settings(cfg)
     load_dotenv()
     if provider == "gemini":
-        return genai.Client()
-    return anthropic.Anthropic()
+        return genai.Client(http_options=gemini_http_options(pcfg))
+    return anthropic.Anthropic()  # the Anthropic SDK already retries 429/5xx itself
+
+
+def gemini_http_options(pcfg: dict[str, Any]) -> genai_types.HttpOptions:
+    """Retry busy (503) and rate-limited (429) requests with growing waits."""
+    retry = pcfg.get("retry", {})
+    return genai_types.HttpOptions(
+        retry_options=genai_types.HttpRetryOptions(
+            attempts=int(retry.get("attempts", 3)),
+            initial_delay=float(retry.get("initial_delay_seconds", 2.0)),
+            http_status_codes=[int(c) for c in retry.get("status_codes", [429, 503])],
+        )
+    )
 
 
 # --- generation --------------------------------------------------------------
@@ -293,13 +306,27 @@ def generate_copy(item: CampaignItem, cfg: dict[str, Any], client) -> CopyResult
 
 
 def generate_all(
-    items: list[CampaignItem], cfg: dict[str, Any], client
+    items: list[CampaignItem], cfg: dict[str, Any], client,
+    sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
 ) -> tuple[list[CopyResult], list[CopyFailure]]:
     """Generate copy for every item. A failure on one item (refusal, rate limit,
     network) does not stop the others; rejected credentials stop everything,
-    because every item would fail the same way."""
+    because every item would fail the same way.
+
+    If the provider settings have `requests_per_minute`, requests are spaced
+    out to stay under that limit (the Gemini free tier allows very few)."""
+    _, pcfg = provider_settings(cfg)
+    rpm = float(pcfg.get("requests_per_minute") or 0)
+    gap = 60.0 / rpm if rpm > 0 else 0.0
+    last_start = None
+
     results, failures = [], []
     for item in items:
+        if gap and last_start is not None:
+            wait = gap - (clock() - last_start)
+            if wait > 0:
+                sleep(wait)
+        last_start = clock()
         try:
             results.append(generate_copy(item, cfg, client))
         except CopyGenerationError as exc:

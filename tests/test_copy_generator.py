@@ -21,6 +21,7 @@ from src.copy_generator import (
     build_system_prompt,
     check_copy,
     generate_all,
+    gemini_http_options,
     generate_copy,
     make_client,
 )
@@ -109,6 +110,22 @@ def gemini_error(cls, code, status, message, reason=None):
 def test_real_clients_cannot_be_created_in_tests(cfg):
     with pytest.raises(RuntimeError, match="must not"):
         make_client(cfg)
+
+
+def test_gemini_client_gets_retry_options_from_settings(monkeypatch):
+    from google import genai
+    captured = {}
+    monkeypatch.setattr(genai, "Client", lambda **kw: captured.update(kw) or "client")
+    cfg = {**GEMINI_CFG, "gemini": {**BASE["gemini"],
+           "retry": {"attempts": 4, "initial_delay_seconds": 1.5, "status_codes": [503]}}}
+    assert make_client(cfg) == "client"
+    retry = captured["http_options"].retry_options
+    assert (retry.attempts, retry.initial_delay, retry.http_status_codes) == (4, 1.5, [503])
+
+
+def test_gemini_retry_defaults_to_busy_and_rate_limit():
+    retry = gemini_http_options({}).retry_options
+    assert (retry.attempts, retry.http_status_codes) == (3, [429, 503])
 
 
 def test_unknown_provider_is_rejected():
@@ -346,6 +363,35 @@ def test_gemini_generate_all_continues_after_rate_limit_and_server_error():
         ("A", "API error 429: quota exceeded"),
         ("B", "API error 503: overloaded"),
     ]
+
+
+def test_requests_are_spaced_out_to_stay_under_rate_limit():
+    cfg = {**GEMINI_CFG, "gemini": {**BASE["gemini"], "requests_per_minute": 4}}  # 15 s apart
+    now = [100.0]
+    waits = []
+
+    def fake_sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    def fake_create(**kwargs):
+        now[0] += 5.0  # each request takes 5 s
+        return gemini_response(CLEAN)
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = fake_create
+    items = [make_item(sku=s) for s in ("A", "B", "C")]
+    results, failures = generate_all(items, cfg, client, sleep=fake_sleep, clock=lambda: now[0])
+
+    assert len(results) == 3 and failures == []
+    assert waits == [10.0, 10.0]  # 15 s gap minus the 5 s the request took
+
+
+def test_no_pacing_without_requests_per_minute():
+    waits = []
+    client = gemini_client(gemini_response(CLEAN), gemini_response(CLEAN))
+    generate_all([make_item(sku="A"), make_item(sku="B")], GEMINI_CFG, client, sleep=waits.append)
+    assert waits == []
 
 
 @pytest.mark.parametrize("code, status, reason", [
