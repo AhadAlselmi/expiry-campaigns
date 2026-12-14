@@ -130,3 +130,41 @@ def test_rebuild_protects_review_decisions(project):
 
     build(settings, root, date(2026, 12, 12), fake_client(), force=True)
     assert load_queue(path).entries[0].status == "pending"
+
+
+# --- refresh-ads -------------------------------------------------------------------
+
+def test_refresh_ads_uses_new_images_and_keeps_copy_and_decisions(project):
+    from src.cli import refresh_ads
+    from src.review_queue import APPROVED, PENDING, REJECTED, reject
+
+    root, settings = project
+    build(settings, root, date(2026, 12, 12), fake_client())
+    queue_path = root / "out" / "review_queue.json"
+    queue = load_queue(queue_path)
+    approve(queue.get("SKU-1001"))
+    approve(queue.get("SKU-1002"))
+    reject(queue.get("SKU-1003"))
+    queue.get("SKU-1005").headline = "عنوان عدّله المراجع"
+    save_queue(queue, queue_path)
+    unchanged_ad = (root / "out" / "ads" / "SKU-1002.png").read_bytes()
+    old_ad = (root / "out" / "ads" / "SKU-1001.png").read_bytes()
+
+    # New photo for SKU-1001 (as .jpeg, the old .jpg removed); SKU-1006 has no image at all
+    (root / "images" / "SKU-1001.jpg").unlink()
+    Image.new("RGB", (300, 300), (116, 199, 208)).save(root / "images" / "SKU-1001.jpeg", "JPEG")
+    (root / "images" / "SKU-1006.jpg").unlink()
+
+    summary = refresh_ads(settings, root)
+    queue = load_queue(queue_path)
+
+    assert summary.reapprove == ["SKU-1001"]
+    assert summary.missing_image == ["SKU-1006"]
+    assert len(summary.rebuilt) == 6
+    assert (root / "out" / "ads" / "SKU-1001.png").read_bytes() != old_ad
+    assert (root / "out" / "ads" / "SKU-1002.png").read_bytes() == unchanged_ad
+    assert queue.get("SKU-1001").status == PENDING and queue.get("SKU-1001").reviewed_at is None
+    assert queue.get("SKU-1002").status == APPROVED
+    assert queue.get("SKU-1003").status == REJECTED
+    assert queue.get("SKU-1005").headline == "عنوان عدّله المراجع"
+    assert (root / "out" / "ads" / "SKU-1006.png").is_file()  # left as it was

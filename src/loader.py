@@ -14,7 +14,8 @@ from src import rules
 
 REQUIRED_COLUMNS = ("sku", "name_ar", "price", "expiry_date")
 OPTIONAL_COLUMNS = ("cost",)
-IMAGE_EXTENSION = ".jpg"
+# A product image is <sku> plus one of these extensions, tried in this order.
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
 
 # Error reasons (stable codes, used in the error report)
 MISSING_SKU = "missing_sku"
@@ -25,6 +26,14 @@ INVALID_COST = "invalid_cost"
 INVALID_DATE = "invalid_expiry_date"
 EXPIRED = "expired"
 MISSING_IMAGE = "missing_image"
+
+
+def find_product_image(images_dir: Path, sku: str) -> Optional[Path]:
+    for ext in IMAGE_EXTENSIONS:
+        path = images_dir / f"{sku}{ext}"
+        if path.is_file():
+            return path
+    return None
 
 
 @dataclass(frozen=True)
@@ -142,9 +151,10 @@ def load_products(csv_path: Path, images_dir: Path, today: date) -> LoadResult:
                 result.skipped.append(SkippedEntry(sku, days))
                 continue
 
-            image_path = images_dir / f"{sku}{IMAGE_EXTENSION}"
-            if not image_path.is_file():
-                error(MISSING_IMAGE, f"expected: {image_path.as_posix()}")
+            image_path = find_product_image(images_dir, sku)
+            if image_path is None:
+                tried = " / ".join(IMAGE_EXTENSIONS)
+                error(MISSING_IMAGE, f"expected: {(images_dir / sku).as_posix()} + {tried}")
                 continue
 
             result.items.append(

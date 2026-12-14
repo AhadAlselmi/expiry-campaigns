@@ -244,3 +244,20 @@ def test_preview_lists_only_approved_ads(app):
     assert 'src="/ads/SKU-1"' in page and "حليب الصباح" in page
     assert "&lt;b&gt;طازج&lt;/b&gt;" in page  # copy is escaped
     assert "/ads/SKU-4" not in page and "/ads/SKU-9" not in page
+
+
+def test_second_review_server_on_same_port_is_refused(tmp_path):
+    import socket
+    from src.review_app import serve
+
+    queue_path = tmp_path / "out" / "queue.json"
+    queue_path.parent.mkdir()
+    save_queue(new_queue([], date(2026, 12, 12)), queue_path)
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        settings = {"review": {"host": "127.0.0.1", "port": port}, "paths": {"review_queue": "out/queue.json"},
+                    "copy_generator": COPY_CFG, "image": {}}
+        with pytest.raises(SystemExit, match="already in use"):
+            serve(settings, tmp_path, open_browser=False)

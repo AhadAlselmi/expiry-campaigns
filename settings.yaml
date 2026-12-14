@@ -6,7 +6,7 @@ currency: SAR
 
 paths:
   input_csv: data/sample_products.csv
-  product_images: assets/products        # image file name = <sku>.jpg
+  product_images: assets/products        # image file name = <sku>.jpg, .jpeg or .png
   templates: assets/templates
   fonts: assets/fonts
   output: output

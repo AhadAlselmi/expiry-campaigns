@@ -12,7 +12,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, quote, urlsplit
-from wsgiref.simple_server import WSGIRequestHandler, make_server
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from src.brand import BASE_CSS, DEFAULT_BRAND, brand_settings, css_variables, final_ads_page, header_html
 from src.review_queue import (
@@ -284,6 +284,13 @@ class ReviewApp:
         return self._respond(start_response, status, "text/plain; charset=utf-8", text.encode("utf-8"))
 
 
+class _ExclusiveServer(WSGIServer):
+    # On Windows, address reuse lets a second server bind the same port while
+    # the first one keeps answering; refuse instead, so an old page never hides
+    # a new one.
+    allow_reuse_address = False
+
+
 class _QuietHandler(WSGIRequestHandler):
     def log_message(self, format, *args):  # noqa: A002 - signature from the base class
         pass
@@ -299,7 +306,14 @@ def serve(settings: dict[str, Any], root: Path, open_browser: bool = True) -> No
         raise SystemExit(f"no review queue at {queue_path}; run: python -m src.cli build")
     app = ReviewApp(queue_path, root, settings["copy_generator"], settings["image"].get("currency_label", ""),
                     brand=brand_settings(settings))
-    with make_server(host, port, app, handler_class=_QuietHandler) as server:
+    try:
+        server = make_server(host, port, app, server_class=_ExclusiveServer, handler_class=_QuietHandler)
+    except OSError:
+        raise SystemExit(
+            f"port {port} is already in use: another review page is probably still running.\n"
+            "Close that window (or press Ctrl+C in it), then run this command again."
+        )
+    with server:
         url = f"http://{host}:{port}/"
         print(f"review page: {url}  (keep this window open; Ctrl+C to stop)")
         if open_browser:

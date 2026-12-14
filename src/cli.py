@@ -3,12 +3,14 @@
     python -m src.cli build [--date YYYY-MM-DD] [--force] [--csv PATH]
     python -m src.cli review
     python -m src.cli export [--date YYYY-MM-DD]
+    python -m src.cli refresh-ads
 """
 
 import argparse
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,8 +20,8 @@ from src.copy_generator import CredentialsError, generate_all, make_client
 from src.brand import brand_settings
 from src.export import export_approved
 from src.image_builder import save_ad
-from src.loader import load_products, write_error_report
-from src.review_queue import entry_from, load_queue, new_queue, save_queue
+from src.loader import CampaignItem, find_product_image, load_products, write_error_report
+from src.review_queue import APPROVED, PENDING, entry_from, load_queue, new_queue, save_queue
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -78,6 +80,52 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
     return BuildSummary(today, len(entries), len(loaded.errors), len(loaded.skipped), len(failures))
 
 
+@dataclass
+class RefreshSummary:
+    rebuilt: list[str]
+    reapprove: list[str]      # were approved, but their ad changed: back to pending
+    missing_image: list[str]  # no product image found; ad left as it was
+
+
+def refresh_ads(settings: dict[str, Any], root: Path) -> RefreshSummary:
+    """Rebuild every ad in the review queue from the current product images.
+
+    Copy, prices and review decisions stay. The one exception: an approved ad
+    whose image changed goes back to pending, because what the reviewer
+    approved is no longer what would be published.
+    """
+    paths = settings["paths"]
+    queue_path = root / paths["review_queue"]
+    queue = load_queue(queue_path)
+    summary = RefreshSummary([], [], [])
+    for entry in queue.entries:
+        image = find_product_image(root / paths["product_images"], entry.sku)
+        if image is None:
+            summary.missing_image.append(entry.sku)
+            continue
+        item = CampaignItem(
+            sku=entry.sku,
+            name_ar=entry.name_ar,
+            price=Decimal(entry.original_price),
+            cost=Decimal(entry.cost) if entry.cost is not None else None,
+            expiry_date=date.fromisoformat(entry.expiry_date),
+            days_left=entry.days_left,
+            image_path=image,
+            pricing=entry.pricing(),
+        )
+        old_ad = root / entry.ad_image
+        before = old_ad.read_bytes() if old_ad.is_file() else None
+        new_ad = save_ad(item, settings, root)
+        entry.ad_image = new_ad.relative_to(root).as_posix()
+        summary.rebuilt.append(entry.sku)
+        if entry.status == APPROVED and new_ad.read_bytes() != before:
+            entry.status = PENDING
+            entry.reviewed_at = None
+            summary.reapprove.append(entry.sku)
+    save_queue(queue, queue_path)
+    return summary
+
+
 def run_export(settings: dict[str, Any], root: Path, today: date) -> int:
     paths = settings["paths"]
     queue_path = root / paths["review_queue"]
@@ -113,6 +161,7 @@ def main(argv=None) -> int:
     e = sub.add_parser("export", help="export approved campaigns to a new folder")
     e.add_argument("--date", type=date.fromisoformat,
                    help="treat this date as today (default: today in the configured timezone)")
+    sub.add_parser("refresh-ads", help="rebuild the queue's ad images from the current product images")
     r = sub.add_parser("review", help="open the review page")
     r.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = parser.parse_args(argv)
@@ -136,6 +185,18 @@ def main(argv=None) -> int:
         print(f"in review: {s.in_review} (copy failed for {s.copy_failures}; write it in the review page)")
         print(f"data errors: {s.data_errors} -> {settings['paths']['error_report']}")
         print(f"skipped (more than 3 days left): {s.skipped}")
+        return 0
+
+    if args.command == "refresh-ads":
+        if not (ROOT / settings["paths"]["review_queue"]).exists():
+            print("error: no review queue; run build first", file=sys.stderr)
+            return 1
+        s = refresh_ads(settings, ROOT)
+        print(f"ads rebuilt: {len(s.rebuilt)} -> {settings['paths']['ads_output']}")
+        if s.reapprove:
+            print(f"approved ads that changed, back to pending (approve them again): {', '.join(s.reapprove)}")
+        if s.missing_image:
+            print(f"no product image, ad not changed: {', '.join(s.missing_image)}")
         return 0
 
     if args.command == "export":

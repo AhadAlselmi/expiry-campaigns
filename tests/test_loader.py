@@ -198,3 +198,20 @@ def test_settings_without_timezone_raise(tmp_path):
     path.write_text("currency: SAR\n", encoding="utf-8")
     with pytest.raises(ValueError, match="timezone"):
         load_settings(path)
+
+
+@pytest.mark.parametrize("ext", [".jpg", ".jpeg", ".png"])
+def test_image_found_with_any_supported_extension(tmp_path, ext):
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / f"SKU-1{ext}").write_bytes(b"fake")
+    result = load_products(make_csv(tmp_path, "SKU-1,زبدة,12,,2026-12-13\n"), images, TODAY)
+    assert [i.image_path.name for i in result.items] == [f"SKU-1{ext}"]
+
+
+def test_unsupported_image_extension_is_missing(tmp_path):
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "SKU-1.gif").write_bytes(b"fake")
+    result = load_products(make_csv(tmp_path, "SKU-1,زبدة,12,,2026-12-13\n"), images, TODAY)
+    assert reasons(result) == {"SKU-1": loader.MISSING_IMAGE}
