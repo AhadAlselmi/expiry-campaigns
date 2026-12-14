@@ -4,7 +4,7 @@
     {
       "name": "review",
       "runtimeExecutable": ".venv/Scripts/python.exe",
-      "runtimeArgs": ["-m", "src.cli", "review"],
+      "runtimeArgs": ["-m", "src.cli", "review", "--no-browser"],
       "port": 8765,
       "url": "http://127.0.0.1:8765"
     }

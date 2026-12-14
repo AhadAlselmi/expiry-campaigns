@@ -96,6 +96,19 @@ def test_bad_credentials_write_nothing(project):
     assert not (root / "out" / "ads").exists()
 
 
+def test_rebuild_removes_ads_of_products_no_longer_in_campaign(project):
+    root, settings = project
+    build(settings, root, date(2026, 12, 12), fake_client())
+    assert (root / "out" / "ads" / "SKU-1004.png").is_file()
+    (root / "out" / "ads" / "notes.txt").write_text("keep me")
+
+    # Two days later only SKU-1001 and SKU-1006 are still in the campaign
+    build(settings, root, date(2026, 12, 14), fake_client(n_ok=2))
+    assert sorted(p.name for p in (root / "out" / "ads").glob("*.png")) == ["SKU-1001.png", "SKU-1006.png"]
+    assert (root / "out" / "ads" / "notes.txt").is_file()
+    assert (root / "images" / "SKU-1004.jpg").is_file()  # product photos are never touched
+
+
 def test_rebuild_protects_review_decisions(project):
     root, settings = project
     build(settings, root, date(2026, 12, 12), fake_client())

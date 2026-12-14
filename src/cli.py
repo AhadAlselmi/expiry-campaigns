@@ -50,6 +50,15 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
     copy_by_sku = {r.sku: r for r in results}
     failure_by_sku = {f.sku: f for f in failures}
 
+    # Ads from earlier builds (e.g. products that have since expired) would be
+    # confusing next to the new queue; this folder only holds generated files.
+    ads_dir = root / paths["ads_output"]
+    current = {f"{item.sku}.png" for item in loaded.items}
+    if ads_dir.is_dir():
+        for old in ads_dir.glob("*.png"):
+            if old.name not in current:
+                old.unlink()
+
     entries = []
     for item in loaded.items:
         ad = save_ad(item, settings, root)
@@ -72,7 +81,8 @@ def main(argv=None) -> int:
     b.add_argument("--date", type=date.fromisoformat,
                    help="treat this date as today (default: today in the configured timezone)")
     b.add_argument("--force", action="store_true", help="replace a queue that has review decisions")
-    sub.add_parser("review", help="open the review page")
+    r = sub.add_parser("review", help="open the review page")
+    r.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = parser.parse_args(argv)
 
     settings = load_settings(ROOT / "settings.yaml")
@@ -91,7 +101,7 @@ def main(argv=None) -> int:
         return 0
 
     from src.review_app import serve
-    serve(settings, ROOT)
+    serve(settings, ROOT, open_browser=not args.no_browser)
     return 0
 
 

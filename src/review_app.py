@@ -7,6 +7,7 @@ open in the same browser cannot submit review decisions.
 
 import html
 import secrets
+import webbrowser
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -263,7 +264,7 @@ class _QuietHandler(WSGIRequestHandler):
         pass
 
 
-def serve(settings: dict[str, Any], root: Path) -> None:
+def serve(settings: dict[str, Any], root: Path, open_browser: bool = True) -> None:
     cfg = settings["review"]
     host, port = cfg["host"], int(cfg["port"])
     if host not in LOCAL_HOSTS:
@@ -273,7 +274,10 @@ def serve(settings: dict[str, Any], root: Path) -> None:
         raise SystemExit(f"no review queue at {queue_path}; run: python -m src.cli build")
     app = ReviewApp(queue_path, root, settings["copy_generator"], settings["image"].get("currency_label", ""))
     with make_server(host, port, app, handler_class=_QuietHandler) as server:
-        print(f"review page: http://{host}:{port}/  (Ctrl+C to stop)")
+        url = f"http://{host}:{port}/"
+        print(f"review page: {url}  (keep this window open; Ctrl+C to stop)")
+        if open_browser:
+            webbrowser.open(url)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
