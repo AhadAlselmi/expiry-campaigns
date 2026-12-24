@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.config import load_settings  # noqa: E402
+from src.loader import find_product_image  # noqa: E402
 
 SIZE = 800
 PALETTE = ["#4E79A7", "#59A14F", "#B07AA1", "#F28E2B", "#76B7B2", "#9C755F", "#E15759", "#EDC948"]
@@ -51,6 +52,19 @@ def make_image(sku: str, name_ar: str, color: str, font_path: str) -> Image.Imag
     return img
 
 
+def target_for(out_dir: Path, sku: str, overwrite: bool) -> Path | None:
+    """Where to write the placeholder for sku, or None to leave the product alone.
+
+    A product that already has an image under any supported extension
+    (.jpg, .jpeg, .png) is skipped, so a placeholder never ends up next to a
+    real photo. With overwrite, the existing file itself is replaced.
+    """
+    existing = find_product_image(out_dir, sku)
+    if existing is None:
+        return out_dir / f"{sku}.jpg"
+    return existing if overwrite else None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--font", default="C:/Windows/Fonts/tahoma.ttf",
@@ -69,12 +83,13 @@ def main() -> None:
 
     for i, row in enumerate(rows):
         sku = row["sku"].strip()
-        target = out_dir / f"{sku}.jpg"
-        if target.exists() and not args.overwrite:
-            print(f"skip (exists): {target.name}")
+        target = target_for(out_dir, sku, args.overwrite)
+        if target is None:
+            print(f"skip (has an image): {find_product_image(out_dir, sku).name}")
             continue
         img = make_image(sku, row["name_ar"].strip(), PALETTE[i % len(PALETTE)], args.font)
-        img.save(target, "JPEG", quality=90)
+        fmt = "PNG" if target.suffix.lower() == ".png" else "JPEG"
+        img.save(target, fmt, **({"quality": 90} if fmt == "JPEG" else {}))
         print(f"created: {target.name}")
 
 
