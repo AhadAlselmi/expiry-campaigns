@@ -4,6 +4,7 @@
     python -m src.cli review
     python -m src.cli export [--date YYYY-MM-DD]
     python -m src.cli refresh-ads
+    python -m src.cli retry-copy
 """
 
 import argparse
@@ -21,7 +22,16 @@ from src.brand import brand_settings
 from src.export import export_approved
 from src.image_builder import save_ad
 from src.loader import CampaignItem, find_product_image, load_products, write_error_report
-from src.review_queue import APPROVED, PENDING, entry_from, load_queue, new_queue, save_queue
+from src.review_queue import (
+    APPROVED,
+    PENDING,
+    REJECTED,
+    ReviewEntry,
+    entry_from,
+    load_queue,
+    new_queue,
+    save_queue,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -80,6 +90,19 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
     return BuildSummary(today, len(entries), len(loaded.errors), len(loaded.skipped), len(failures))
 
 
+def _item_from(entry: ReviewEntry, image_path: Path) -> CampaignItem:
+    return CampaignItem(
+        sku=entry.sku,
+        name_ar=entry.name_ar,
+        price=Decimal(entry.original_price),
+        cost=Decimal(entry.cost) if entry.cost is not None else None,
+        expiry_date=date.fromisoformat(entry.expiry_date),
+        days_left=entry.days_left,
+        image_path=image_path,
+        pricing=entry.pricing(),
+    )
+
+
 @dataclass
 class RefreshSummary:
     rebuilt: list[str]
@@ -103,16 +126,7 @@ def refresh_ads(settings: dict[str, Any], root: Path) -> RefreshSummary:
         if image is None:
             summary.missing_image.append(entry.sku)
             continue
-        item = CampaignItem(
-            sku=entry.sku,
-            name_ar=entry.name_ar,
-            price=Decimal(entry.original_price),
-            cost=Decimal(entry.cost) if entry.cost is not None else None,
-            expiry_date=date.fromisoformat(entry.expiry_date),
-            days_left=entry.days_left,
-            image_path=image,
-            pricing=entry.pricing(),
-        )
+        item = _item_from(entry, image)
         old_ad = root / entry.ad_image
         before = old_ad.read_bytes() if old_ad.is_file() else None
         new_ad = save_ad(item, settings, root)
@@ -122,6 +136,46 @@ def refresh_ads(settings: dict[str, Any], root: Path) -> RefreshSummary:
             entry.status = PENDING
             entry.reviewed_at = None
             summary.reapprove.append(entry.sku)
+    save_queue(queue, queue_path)
+    return summary
+
+
+@dataclass
+class RetrySummary:
+    written: list[str]
+    failed: list[tuple[str, str]]  # (sku, error)
+
+
+def needs_copy(entry: ReviewEntry) -> bool:
+    """No text at all, and not rejected. Text the reviewer started is left alone."""
+    return entry.status != REJECTED and not entry.headline.strip() and not entry.body.strip()
+
+
+def retry_copy(settings: dict[str, Any], root: Path, client) -> RetrySummary:
+    """Generate copy only for queue entries that have none; the rest is untouched."""
+    queue_path = root / settings["paths"]["review_queue"]
+    items = [_item_from(e, root / e.ad_image) for e in load_queue(queue_path).entries if needs_copy(e)]
+    results, failures = generate_all(items, settings["copy_generator"], client)
+
+    # Generating takes a while and the review page may have saved meanwhile:
+    # apply to the current queue, and only where the text is still missing.
+    asked = {i.sku: i.pricing for i in items}
+    queue = load_queue(queue_path)
+    current = {e.sku: e for e in queue.entries
+               if e.sku in asked and needs_copy(e) and e.pricing() == asked[e.sku]}
+    summary = RetrySummary([], [])
+    for r in results:
+        entry = current.get(r.sku)
+        if entry is None:
+            continue
+        entry.headline, entry.body, entry.copy_model = r.headline, r.body, r.model
+        entry.copy_issues = list(r.issues)
+        entry.copy_error = None
+        summary.written.append(r.sku)
+    for f in failures:
+        summary.failed.append((f.sku, f.error))
+        if f.sku in current:
+            current[f.sku].copy_error = f.error
     save_queue(queue, queue_path)
     return summary
 
@@ -162,6 +216,7 @@ def main(argv=None) -> int:
     e.add_argument("--date", type=date.fromisoformat,
                    help="treat this date as today (default: today in the configured timezone)")
     sub.add_parser("refresh-ads", help="rebuild the queue's ad images from the current product images")
+    sub.add_parser("retry-copy", help="generate copy only for queued products that have none")
     r = sub.add_parser("review", help="open the review page")
     r.add_argument("--no-browser", action="store_true", help="do not open the page automatically")
     args = parser.parse_args(argv)
@@ -197,6 +252,24 @@ def main(argv=None) -> int:
             print(f"approved ads that changed, back to pending (approve them again): {', '.join(s.reapprove)}")
         if s.missing_image:
             print(f"no product image, ad not changed: {', '.join(s.missing_image)}")
+        return 0
+
+    if args.command == "retry-copy":
+        queue_path = ROOT / settings["paths"]["review_queue"]
+        if not queue_path.exists():
+            print("error: no review queue; run build first", file=sys.stderr)
+            return 1
+        if not any(needs_copy(e) for e in load_queue(queue_path).entries):
+            print("nothing to do: no queued product is missing its copy")
+            return 0
+        try:
+            s = retry_copy(settings, ROOT, make_client(settings["copy_generator"]))
+        except CredentialsError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        print(f"copy written: {len(s.written)} {', '.join(s.written)}".rstrip())
+        for sku, error in s.failed:
+            print(f"  failed {sku}: {error}")
         return 0
 
     if args.command == "export":

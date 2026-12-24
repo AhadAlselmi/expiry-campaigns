@@ -168,3 +168,75 @@ def test_refresh_ads_uses_new_images_and_keeps_copy_and_decisions(project):
     assert queue.get("SKU-1003").status == REJECTED
     assert queue.get("SKU-1005").headline == "عنوان عدّله المراجع"
     assert (root / "out" / "ads" / "SKU-1006.png").is_file()  # left as it was
+
+
+# --- retry-copy --------------------------------------------------------------------
+
+def _set(queue_path, sku, **fields):
+    queue = load_queue(queue_path)
+    for name, value in fields.items():
+        setattr(queue.get(sku), name, value)
+    save_queue(queue, queue_path)
+
+
+def _queue_with_one_missing(project):
+    root, settings = project
+    build(settings, root, date(2026, 12, 12), fake_client(fail_first=True))  # SKU-1001 fails
+    return root, settings, root / "out" / "review_queue.json"
+
+
+def test_retry_copy_fills_only_missing_text(project):
+    from src.cli import retry_copy
+
+    root, settings, queue_path = _queue_with_one_missing(project)
+    _set(queue_path, "SKU-1002", status="approved", headline="عنوان المراجع")
+    before = {e.sku: e for e in load_queue(queue_path).entries}
+    assert before["SKU-1001"].headline == "" and before["SKU-1001"].copy_error
+
+    client = fake_client(1)
+    summary = retry_copy(settings, root, client)
+
+    assert (summary.written, summary.failed) == (["SKU-1001"], [])
+    assert client.models.generate_content.call_count == 1
+    after = {e.sku: e for e in load_queue(queue_path).entries}
+    filled = after.pop("SKU-1001")
+    before.pop("SKU-1001")
+    assert filled.headline == "عرض اليوم" and filled.copy_error is None and filled.status == "pending"
+    assert after == before
+
+
+def test_retry_copy_failure_leaves_entry_empty(project):
+    from src.cli import retry_copy
+
+    root, settings, queue_path = _queue_with_one_missing(project)
+    summary = retry_copy(settings, root, fake_client(1, fail_first=True))
+    assert summary.written == [] and summary.failed[0][0] == "SKU-1001"
+    entry = load_queue(queue_path).get("SKU-1001")
+    assert entry.headline == "" and "503" in entry.copy_error
+
+
+@pytest.mark.parametrize("fields", [{"status": "rejected"}, {"headline": "بدأ المراجع الكتابة"}])
+def test_retry_copy_skips_rejected_and_partly_written(project, fields):
+    from src.cli import retry_copy
+
+    root, settings, queue_path = _queue_with_one_missing(project)
+    _set(queue_path, "SKU-1001", **fields)
+    client = fake_client(1)
+    assert retry_copy(settings, root, client).written == []
+    client.models.generate_content.assert_not_called()
+
+
+def test_retry_copy_keeps_text_the_reviewer_wrote_meanwhile(project):
+    from src.cli import retry_copy
+
+    root, settings, queue_path = _queue_with_one_missing(project)
+    client = MagicMock()
+
+    def answer(*args, **kwargs):
+        _set(queue_path, "SKU-1001", headline="عنوان بيدي", body="نص بيدي")
+        return gemini_ok()
+
+    client.models.generate_content.side_effect = answer
+    assert retry_copy(settings, root, client).written == []
+    entry = load_queue(queue_path).get("SKU-1001")
+    assert (entry.headline, entry.body) == ("عنوان بيدي", "نص بيدي")
