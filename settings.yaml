@@ -48,11 +48,11 @@ image:
   # an absolute path is used as-is.
   font_regular: C:/Windows/Fonts/tahoma.ttf
   font_bold: C:/Windows/Fonts/tahomabd.ttf
-  colors:
-    background: "#FFF8EE"
-    accent: "#C62828"       # discount badge and new price
-    text: "#1F1F1F"
-    muted: "#7A7A7A"        # old price and validity line
+  colors:                   # كيو colors (see brand below)
+    background: "#EAF7F8"   # light turquoise around the product photo
+    accent: "#18656E"       # discount badge and new price (white badge text stays readable)
+    text: "#0B3A40"
+    muted: "#46696E"        # old price and validity line
   currency_label: ر.س
 
 copy_generator:
