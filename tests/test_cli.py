@@ -240,3 +240,56 @@ def test_retry_copy_keeps_text_the_reviewer_wrote_meanwhile(project):
     assert retry_copy(settings, root, client).written == []
     entry = load_queue(queue_path).get("SKU-1001")
     assert (entry.headline, entry.body) == ("عنوان بيدي", "نص بيدي")
+
+
+# --- reuse of earlier copy when generation fails -------------------------------
+
+DAY = date(2026, 12, 12)
+
+
+def _rebuild_with_first_failing(project, day=DAY, **old_fields):
+    """Build, optionally change the old SKU-1001 entry, rebuild with its copy failing."""
+    root, settings = project
+    path = root / "out" / "review_queue.json"
+    build(settings, root, DAY, fake_client())
+    queue = load_queue(path)
+    for key, value in {"headline": "نص سابق", **old_fields}.items():
+        setattr(queue.get("SKU-1001"), key, value)
+    save_queue(queue, path)
+    summary = build(settings, root, day, fake_client(fail_first=True), force=True)
+    return summary, load_queue(path)
+
+
+def test_failed_copy_reuses_matching_earlier_text(project):
+    summary, queue = _rebuild_with_first_failing(project, status="approved", edited=True)
+    first = queue.get("SKU-1001")
+    assert (summary.copy_reused, summary.copy_failures) == (["SKU-1001"], 0)
+    assert (first.headline, first.copy_error, first.edited) == ("نص سابق", None, True)
+    assert first.copy_model == "gemini-4-hydrogen"
+    assert first.status == "pending"  # an earlier approval never carries over
+    assert queue.get("SKU-1002").headline == "عرض اليوم"  # new text wins when generation works
+
+
+@pytest.mark.parametrize("changed", [
+    {"name_ar": "اسم آخر"}, {"original_price": "99.00"}, {"final_price": "1.00"},
+    {"effective_percent": 5}, {"days_left": 9}, {"status": "rejected"}, {"headline": ""}, {"body": ""},
+])
+def test_earlier_text_is_not_reused_when_it_does_not_match(project, changed):
+    summary, queue = _rebuild_with_first_failing(project, **changed)
+    first = queue.get("SKU-1001")
+    assert (summary.copy_reused, summary.copy_failures) == ([], 1)
+    assert first.headline == "" and "503" in first.copy_error
+
+
+def test_reused_text_is_checked_again(project):
+    _, queue = _rebuild_with_first_failing(project, body="أفضل سعر في المملكة")
+    assert queue.get("SKU-1001").copy_issues
+
+
+def test_unreadable_earlier_queue_does_not_stop_a_forced_build(project):
+    root, settings = project
+    path = root / "out" / "review_queue.json"
+    path.parent.mkdir()
+    path.write_text("not json", encoding="utf-8")
+    summary = build(settings, root, DAY, fake_client(fail_first=True), force=True)
+    assert (summary.copy_reused, summary.copy_failures) == ([], 1)

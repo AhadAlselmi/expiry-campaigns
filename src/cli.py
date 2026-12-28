@@ -31,6 +31,7 @@ from src.review_queue import (
     load_queue,
     new_queue,
     save_queue,
+    update_copy,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,7 +47,30 @@ class BuildSummary:
     in_review: int
     data_errors: int
     skipped: int
-    copy_failures: int
+    copy_failures: int       # products left without text
+    copy_reused: list[str]   # SKUs whose earlier text was kept because generation failed
+
+
+def _earlier_copy(queue_path: Path) -> dict[str, ReviewEntry]:
+    """Entries of the queue about to be replaced that have usable text."""
+    if not queue_path.exists():
+        return {}
+    try:
+        entries = load_queue(queue_path).entries
+    except (ValueError, KeyError, TypeError):  # unreadable queue: nothing to reuse
+        return {}
+    return {e.sku: e for e in entries if e.headline and e.body and e.status != REJECTED}
+
+
+def _reuse_copy(entry: ReviewEntry, old: ReviewEntry | None, copy_cfg: dict[str, Any]) -> bool:
+    """Give a product whose generation failed its earlier text, if every fact
+    the text could mention is unchanged. The entry still needs review."""
+    if (old is None or entry.name_ar != old.name_ar or entry.days_left != old.days_left
+            or entry.pricing() != old.pricing()):
+        return False
+    update_copy(entry, old.headline, old.body, copy_cfg)  # also repeats the copy checks
+    entry.edited, entry.copy_model = old.edited, old.copy_model
+    return True
 
 
 def build(settings: dict[str, Any], root: Path, today: date, client, force: bool = False) -> BuildSummary:
@@ -63,6 +87,7 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
 
     # Copy first: a credentials problem stops the build before anything is written
     results, failures = generate_all(loaded.items, settings["copy_generator"], client)
+    earlier = _earlier_copy(queue_path)
     copy_by_sku = {r.sku: r for r in results}
     failure_by_sku = {f.sku: f for f in failures}
 
@@ -75,7 +100,7 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
             if old.name not in current:
                 old.unlink()
 
-    entries = []
+    entries, reused = [], []
     for item in loaded.items:
         ad = save_ad(item, settings, root)
         entries.append(
@@ -86,8 +111,11 @@ def build(settings: dict[str, Any], root: Path, today: date, client, force: bool
                 failure_by_sku.get(item.sku),
             )
         )
+        if item.sku in failure_by_sku and _reuse_copy(entries[-1], earlier.get(item.sku), settings["copy_generator"]):
+            reused.append(item.sku)
     save_queue(new_queue(entries, today), queue_path)
-    return BuildSummary(today, len(entries), len(loaded.errors), len(loaded.skipped), len(failures))
+    return BuildSummary(today, len(entries), len(loaded.errors), len(loaded.skipped),
+                        len(failures) - len(reused), reused)
 
 
 def _item_from(entry: ReviewEntry, image_path: Path) -> CampaignItem:
@@ -238,6 +266,9 @@ def main(argv=None) -> int:
         print(f"products: {settings['paths']['input_csv']}")
         print(f"date: {s.reference_date}")
         print(f"in review: {s.in_review} (copy failed for {s.copy_failures}; write it in the review page)")
+        if s.copy_reused:
+            print(f"earlier text reused for {len(s.copy_reused)} (generation failed, same prices and days left): "
+                  + ", ".join(s.copy_reused))
         print(f"data errors: {s.data_errors} -> {settings['paths']['error_report']}")
         print(f"skipped (more than 3 days left): {s.skipped}")
         return 0
