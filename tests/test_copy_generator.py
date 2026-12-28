@@ -404,3 +404,15 @@ def test_gemini_generate_all_stops_on_bad_key(code, status, reason):
     with pytest.raises(CredentialsError, match="Gemini"):
         generate_all([make_item(sku="A"), make_item(sku="B")], GEMINI_CFG, client)
     assert client.models.generate_content.call_count == 1
+
+
+def test_gemini_request_timeout_comes_from_settings():
+    assert gemini_http_options({"request_timeout_seconds": 12}).timeout == 12000
+    assert gemini_http_options({}).timeout == 30000
+
+
+def test_gemini_generate_all_continues_after_timeout():
+    client = gemini_client(httpx2.ReadTimeout("timed out"), gemini_response(CLEAN))
+    results, failures = generate_all([make_item(sku="A"), make_item(sku="B")], GEMINI_CFG, client)
+    assert [r.sku for r in results] == ["B"]
+    assert [f.sku for f in failures] == ["A"] and "ReadTimeout" in failures[0].error

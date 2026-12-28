@@ -18,6 +18,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 import anthropic
+import httpx2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors as genai_errors
@@ -271,9 +272,11 @@ def make_client(cfg: dict[str, Any]):
 
 
 def gemini_http_options(pcfg: dict[str, Any]) -> genai_types.HttpOptions:
-    """Retry busy (503) and rate-limited (429) requests with growing waits."""
+    """Limit how long one request may take, and retry busy (503), rate-limited
+    (429) and timed-out requests with growing waits."""
     retry = pcfg.get("retry", {})
     return genai_types.HttpOptions(
+        timeout=int(float(pcfg.get("request_timeout_seconds", 30)) * 1000),  # milliseconds
         retry_options=genai_types.HttpRetryOptions(
             attempts=int(retry.get("attempts", 3)),
             initial_delay=float(retry.get("initial_delay_seconds", 2.0)),
@@ -343,4 +346,7 @@ def generate_all(
             if exc.code in (401, 403) or "API_KEY_INVALID" in str(exc.details):
                 raise CredentialsError(f"Gemini rejected the credentials: {exc.message}") from exc
             failures.append(CopyFailure(item.sku, f"API error {exc.code}: {exc.message}"))
+        # The Gemini SDK lets timeouts and dropped connections through as they are
+        except httpx2.TransportError as exc:
+            failures.append(CopyFailure(item.sku, f"connection error: {type(exc).__name__}: {exc}"))
     return results, failures
