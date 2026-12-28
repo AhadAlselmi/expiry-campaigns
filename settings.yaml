@@ -44,7 +44,15 @@ site:
   title: حملات المنتجات قريبة الانتهاء
   tagline: من جدول المنتجات إلى إعلان عربي جاهز، بسعر محسوب بقواعد واضحة وموافقة إنسان قبل النشر.
   disclaimer: نموذج تجريبي أُعدّ لمسابقة وظيفية، وليس موقعًا رسميًا لكيو ولا عروضًا حقيقية.
-  future: لدينا خطط مستقبلية لتطوير المشروع.
+  # "Today and next" section: what works now, and what is planned but not built.
+  roadmap:
+    - topic: بيانات المنتجات
+      today: تُقرأ من ملف CSV
+      later: تُقرأ مباشرة من نظام الشركة
+    - topic: النشر
+      today: تُصدَّر الإعلانات المعتمدة في مجلد جاهز
+      later: تُنشر تلقائيًا على وسائل التواصل الاجتماعي بعد الاعتماد
+  future: وتبقى موافقة الإنسان شرطًا قبل النشر في الحالتين. ولدينا خطط أخرى لتطوير المشروع.
   # Web font, so phones and Macs without Sakkal Majalla see the same page.
   font_family: Tajawal, Tahoma, sans-serif
   font_url: https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap

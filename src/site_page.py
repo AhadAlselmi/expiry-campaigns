@@ -53,6 +53,8 @@ section>h2{margin:0 0 12px;font-size:28px;line-height:1.4;color:var(--primary-da
 table{border-collapse:collapse;background:#fff;border-radius:14px;overflow:hidden;width:100%;max-width:560px}
 th,td{padding:10px 18px;text-align:start;border-bottom:1px solid var(--bg)}
 th{background:var(--primary-dark);color:#fff}
+.roadmap{max-width:none}
+.roadmap th[scope=row]{background:none;color:var(--primary-dark)}
 dl{margin:0;display:grid;gap:14px 32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
 dt{font-weight:bold;font-size:20px;color:var(--primary-dark)}dd{margin:0}
 .shot{display:block;width:100%;border-radius:14px;border:1px solid var(--primary)}
@@ -86,6 +88,12 @@ def floor_example(entries: Iterable[ReviewEntry], currency: str) -> str:
     return ""
 
 
+def roadmap_table(rows: Iterable[dict[str, str]]) -> str:
+    body = "".join(f'<tr><th scope="row">{_e(r["topic"])}</th><td>{_e(r["today"])}</td><td>{_e(r["later"])}</td></tr>'
+                   for r in rows)
+    return f'<table class="roadmap"><tr><td></td><th>اليوم</th><th>لاحقًا</th></tr>{body}</table>'
+
+
 def site_page(entries: Iterable[ReviewEntry], brand: dict[str, Any], site: dict[str, Any],
               ad_src: Callable[[ReviewEntry], str], logo_src: str, screenshot_src: str,
               currency: str, reference_date: date) -> str:
@@ -116,7 +124,7 @@ def site_page(entries: Iterable[ReviewEntry], brand: dict[str, Any], site: dict[
 {shot}
 <section><h2>نماذج من الإعلانات</h2><p>إعلانات أنتجها النظام من بيانات تجريبية بتاريخ {reference_date:%d/%m/%Y}.
 الأسعار والتواريخ للعرض فقط.</p><div class="posts">{posts}</div></section>
-<section><h2>ما القادم؟</h2><p>{_e(site["future"])}</p></section>
+<section><h2>الوضع الحالي والخطوات القادمة</h2><div class="scroll">{roadmap_table(site["roadmap"])}</div><p>{_e(site["future"])}</p></section>
 </main>
 <footer><div class="wrap"><p>{_e(site["disclaimer"])}</p></div></footer>
 </body></html>"""

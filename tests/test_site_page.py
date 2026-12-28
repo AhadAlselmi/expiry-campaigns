@@ -8,6 +8,7 @@ from src.review_queue import APPROVED, PENDING, REJECTED, ReviewEntry
 from src.site_page import floor_example, rules_table, showable, site_page
 
 SITE = {"title": "عنوان", "tagline": "وصف", "disclaimer": "نموذج غير رسمي", "future": "خطط قادمة",
+        "roadmap": [{"topic": "البيانات", "today": "ملف", "later": "نظام <b>"}],
         "font_family": "Tahoma", "font_url": "https://example.com/f.css"}
 
 
@@ -50,6 +51,12 @@ def test_page_does_not_expose_internal_data():
     out = page([entry(note="ملاحظة داخلية", cost="11.11", copy_model="model-x")])
     for private in ("ملاحظة داخلية", "11.11", "model-x"):
         assert private not in out
+
+
+def test_roadmap_separates_today_from_later():
+    out = page([entry()])
+    assert '<th scope="row">البيانات</th><td>ملف</td><td>نظام &lt;b&gt;</td>' in out
+    assert "خطط قادمة" in out
 
 
 def test_text_is_escaped():
